@@ -76,7 +76,7 @@ def check_config_file() -> bool:
     return check_file_permissions("config.py", 0o600, "config.py")
 
 
-def main():
+def main() -> int:
     """Point d'entrée principal"""
     print("=" * 70)
     print("🔒 VÉRIFICATION DE LA CONFIGURATION DE SÉCURITÉ")

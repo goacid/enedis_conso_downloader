@@ -158,7 +158,7 @@ def validate_date_range(start_date: Optional[datetime], end_date: Optional[datet
     return start_date, end_date
 
 
-def setup_driver(download_dir: str = None, headless: bool = False) -> webdriver.Chrome:
+def setup_driver(download_dir: Optional[str] = None, headless: bool = False) -> webdriver.Chrome:
     """
     Configure et retourne le driver Chrome avec les options anti-détection
 
@@ -423,7 +423,114 @@ def select_heures_mode(driver: webdriver.Chrome) -> bool:
         return False
 
 
-def select_date_range(driver: webdriver.Chrome, start_date: datetime, end_date: datetime) -> bool:  # noqa: C901
+def _select_single_date_on_calendar(driver: webdriver.Chrome, target_date: datetime, label: str) -> bool:
+    """
+    Sélectionne une date précise dans le calendrier (année -> mois -> jour)
+
+    Args:
+        driver: Instance WebDriver
+        target_date: Date cible
+        label: Description pour les logs (ex: "date début")
+    """
+    try:
+        logger.info(f"   📅 Sélection {label}: {target_date.strftime('%d/%m/%Y')}")
+
+        # Étape 1: Cliquer sur bouton mois/année pour ouvrir la vue annuelle
+        # On cherche un bouton qui affiche l'année courante ou une année proche
+        month_year_buttons = driver.find_elements(By.TAG_NAME, "button")
+        for btn in month_year_buttons:
+            if btn.is_displayed():
+                aria_label = btn.get_attribute("aria-label") or ""
+                # Recherche plus générique d'année dans le label
+                if str(target_date.year) in aria_label or any(str(y) in aria_label for y in range(2020, 2030)):
+                    driver.execute_script("arguments[0].click();", btn)
+                    # Attendre que les années soient visibles
+                    try:
+                        WebDriverWait(driver, 2).until(
+                            lambda d: any(
+                                b.is_displayed() and b.text.strip() == str(target_date.year)
+                                for b in d.find_elements(By.TAG_NAME, "button")
+                            )
+                        )
+                    except TimeoutException:
+                        time.sleep(1)  # Fallback
+                    logger.info("   1️⃣ Vue années ouverte")
+                    break
+
+        # Étape 2: Sélectionner l'année
+        year_buttons = driver.find_elements(By.TAG_NAME, "button")
+        for btn in year_buttons:
+            if btn.is_displayed() and btn.text.strip() == str(target_date.year):
+                driver.execute_script("arguments[0].click();", btn)
+                # Attendre que les mois soient visibles
+                try:
+                    WebDriverWait(driver, 2).until(EC.presence_of_element_located((By.TAG_NAME, "button")))
+                except TimeoutException:
+                    time.sleep(1)  # Fallback
+                logger.info(f"   2️⃣ Année sélectionnée: {target_date.year}")
+                break
+
+        # Étape 3: Sélectionner le mois
+        month_names = [
+            "JAN",
+            "FÉV",
+            "MARS",
+            "AVR",
+            "MAI",
+            "JUIN",
+            "JUIL",
+            "AOÛT",
+            "SEPT",
+            "OCT",
+            "NOV",
+            "DÉC",
+        ]
+        target_month = month_names[target_date.month - 1]
+
+        month_buttons = driver.find_elements(By.TAG_NAME, "button")
+        for btn in month_buttons:
+            if btn.is_displayed() and target_month in btn.text.strip().upper():
+                driver.execute_script("arguments[0].click();", btn)
+                # Attendre que les jours soient chargés (IMPORTANT!)
+                try:
+                    WebDriverWait(driver, 3).until(
+                        lambda d: len(d.find_elements(By.CSS_SELECTOR, "td.days button")) > 0
+                    )
+                except TimeoutException:
+                    time.sleep(1)  # Fallback
+                logger.info(f"   3️⃣ Mois sélectionné: {target_month}")
+                break
+
+        # Étape 4: Sélectionner le jour
+        date_cells = driver.find_elements(By.CSS_SELECTOR, "td.days")
+        for cell in date_cells:
+            try:
+                btn = cell.find_element(By.TAG_NAME, "button")
+                if btn.is_displayed():
+                    spans = btn.find_elements(By.CSS_SELECTOR, "span.button-content")
+                    btn_text = spans[0].text.strip() if spans else btn.text.strip()
+
+                    if btn_text == str(target_date.day) or btn_text == f"{target_date.day:02d}":
+                        driver.execute_script("arguments[0].click();", btn)
+                        # Courte pause pour que le calendrier enregistre la sélection
+                        try:
+                            WebDriverWait(driver, 1).until(EC.element_to_be_clickable((By.TAG_NAME, "button")))
+                        except TimeoutException:
+                            time.sleep(1)  # Fallback
+                        logger.info(f"   4️⃣ Jour sélectionné: {target_date.day}")
+                        return True
+            except Exception:
+                pass
+
+        logger.warning(f"   ⚠️ Jour {target_date.day} non trouvé")
+        return False
+
+    except Exception as e:
+        logger.error(f"   ❌ Erreur sélection {label}: {e}")
+        return False
+
+
+def select_date_range(driver: webdriver.Chrome, start_date: datetime, end_date: datetime) -> bool:
     """Sélectionne la plage de dates via le calendrier"""
     try:
         logger.info(f"🎯 Sélection période: {start_date.strftime('%d/%m/%Y')} → {end_date.strftime('%d/%m/%Y')}")
@@ -449,108 +556,11 @@ def select_date_range(driver: webdriver.Chrome, start_date: datetime, end_date: 
             except TimeoutException:
                 time.sleep(3)  # Fallback
 
-        # Fonction pour sélectionner une date (année → mois → jour)
-        def select_single_date(target_date: datetime, label: str) -> bool:
-            try:
-                logger.info(f"   📅 Sélection {label}: {target_date.strftime('%d/%m/%Y')}")
-
-                # Étape 1: Cliquer sur bouton mois/année
-                month_year_buttons = driver.find_elements(By.TAG_NAME, "button")
-                for btn in month_year_buttons:
-                    if btn.is_displayed():
-                        aria_label = btn.get_attribute("aria-label") or ""
-                        if "2025" in aria_label or "2024" in aria_label:
-                            driver.execute_script("arguments[0].click();", btn)
-                            # Attendre que les années soient visibles
-                            try:
-                                WebDriverWait(driver, 2).until(
-                                    lambda d: any(
-                                        b.is_displayed() and b.text.strip() == str(target_date.year)
-                                        for b in d.find_elements(By.TAG_NAME, "button")
-                                    )
-                                )
-                            except TimeoutException:
-                                time.sleep(1)  # Fallback
-                            logger.info("   1️⃣ Vue années ouverte")
-                            break
-
-                # Étape 2: Sélectionner l'année
-                year_buttons = driver.find_elements(By.TAG_NAME, "button")
-                for btn in year_buttons:
-                    if btn.is_displayed() and btn.text.strip() == str(target_date.year):
-                        driver.execute_script("arguments[0].click();", btn)
-                        # Attendre que les mois soient visibles
-                        try:
-                            WebDriverWait(driver, 2).until(EC.presence_of_element_located((By.TAG_NAME, "button")))
-                        except TimeoutException:
-                            time.sleep(1)  # Fallback
-                        logger.info(f"   2️⃣ Année sélectionnée: {target_date.year}")
-                        break
-
-                # Étape 3: Sélectionner le mois
-                month_names = [
-                    "JAN",
-                    "FÉV",
-                    "MARS",
-                    "AVR",
-                    "MAI",
-                    "JUIN",
-                    "JUIL",
-                    "AOÛT",
-                    "SEPT",
-                    "OCT",
-                    "NOV",
-                    "DÉC",
-                ]
-                target_month = month_names[target_date.month - 1]
-
-                month_buttons = driver.find_elements(By.TAG_NAME, "button")
-                for btn in month_buttons:
-                    if btn.is_displayed() and target_month in btn.text.strip().upper():
-                        driver.execute_script("arguments[0].click();", btn)
-                        # Attendre que les jours soient chargés (IMPORTANT!)
-                        try:
-                            WebDriverWait(driver, 3).until(
-                                lambda d: len(d.find_elements(By.CSS_SELECTOR, "td.days button")) > 0
-                            )
-                        except TimeoutException:
-                            time.sleep(1)  # Fallback
-                        logger.info(f"   3️⃣ Mois sélectionné: {target_month}")
-                        break
-
-                # Étape 4: Sélectionner le jour
-                date_cells = driver.find_elements(By.CSS_SELECTOR, "td.days")
-                for cell in date_cells:
-                    try:
-                        btn = cell.find_element(By.TAG_NAME, "button")
-                        if btn.is_displayed():
-                            spans = btn.find_elements(By.CSS_SELECTOR, "span.button-content")
-                            btn_text = spans[0].text.strip() if spans else btn.text.strip()
-
-                            if btn_text == str(target_date.day) or btn_text == f"{target_date.day:02d}":
-                                driver.execute_script("arguments[0].click();", btn)
-                                # Courte pause pour que le calendrier enregistre la sélection
-                                try:
-                                    WebDriverWait(driver, 1).until(EC.element_to_be_clickable((By.TAG_NAME, "button")))
-                                except TimeoutException:
-                                    time.sleep(1)  # Fallback
-                                logger.info(f"   4️⃣ Jour sélectionné: {target_date.day}")
-                                return True
-                    except Exception:
-                        pass
-
-                logger.warning(f"   ⚠️ Jour {target_date.day} non trouvé")
-                return False
-
-            except Exception as e:
-                logger.error(f"   ❌ Erreur sélection {label}: {e}")
-                return False
-
         # Sélectionner date de début puis date de fin
-        if not select_single_date(start_date, "date début"):
+        if not _select_single_date_on_calendar(driver, start_date, "date début"):
             return False
 
-        if not select_single_date(end_date, "date fin"):
+        if not _select_single_date_on_calendar(driver, end_date, "date fin"):
             return False
 
         logger.info("✅ Période sélectionnée avec succès")
@@ -635,7 +645,58 @@ def split_date_range(start_date: datetime, end_date: datetime, max_days: int = 7
     return periods
 
 
-def download_consumption_data(  # noqa: C901
+def _authenticate_and_setup(driver: webdriver.Chrome, email: str, password: str) -> bool:
+    """
+    Gère l'authentification et la configuration initiale de la session
+
+    Args:
+        driver: Instance WebDriver
+        email: Email du compte
+        password: Mot de passe du compte
+
+    Returns:
+        bool: True si succès, False sinon
+    """
+    # 2. Accéder à la page
+    driver.get(BASE_URL)
+    logger.info(f"📍 Page chargée: {BASE_URL}")
+
+    # Attendre que la page soit chargée (présence du bouton cookies ou formulaire)
+    try:
+        WebDriverWait(driver, 5).until(
+            lambda d: d.find_element(By.ID, "popin_tc_privacy_button_3") or d.find_element(By.ID, "idToken1")
+        )
+    except TimeoutException:
+        time.sleep(3)  # Fallback
+
+    # 3. Accepter les cookies
+    accept_cookies(driver)
+    time.sleep(1)  # Courte pause après fermeture cookies
+
+    # 4. Login étape 1 (email)
+    if not login_step1_email(driver, email):
+        return False
+
+    # 5. Login étape 2 (password)
+    if not login_step2_password(driver, password):
+        return False
+
+    # 6. Accepter cookies post-login et naviguer
+    if not navigate_to_consumption(driver):
+        return False
+
+    # 7. Basculer vers l'iframe
+    if not switch_to_iframe(driver):
+        return False
+
+    # 8. Sélectionner mode Heures
+    if not select_heures_mode(driver):
+        return False
+
+    return True
+
+
+def download_consumption_data(
     start_date: Optional[datetime] = None,
     end_date: Optional[datetime] = None,
     headless: bool = False,
@@ -682,43 +743,15 @@ def download_consumption_data(  # noqa: C901
         # 1. Initialiser le driver UNE SEULE FOIS avec le mode headless
         driver = setup_driver(headless=headless)
 
-        # 2. Accéder à la page
-        driver.get(BASE_URL)
-        logger.info(f"📍 Page chargée: {BASE_URL}")
-
-        # Attendre que la page soit chargée (présence du bouton cookies ou formulaire)
-        try:
-            WebDriverWait(driver, 5).until(
-                lambda d: d.find_element(By.ID, "popin_tc_privacy_button_3") or d.find_element(By.ID, "idToken1")
-            )
-        except TimeoutException:
-            time.sleep(3)  # Fallback
-
-        # 3. Accepter les cookies
-        accept_cookies(driver)
-        time.sleep(1)  # Courte pause après fermeture cookies
-
-        # 4. Login étape 1 (email)
-        if not login_step1_email(driver, EMAIL):
+        # 2. Authentification et configuration
+        if not EMAIL or not PASSWORD:
+            logger.error("❌ Identifiants manquants (EMAIL/PASSWORD)")
             return False
 
-        # 5. Login étape 2 (password)
-        if not login_step2_password(driver, PASSWORD):
+        if not _authenticate_and_setup(driver, EMAIL, PASSWORD):
             return False
 
-        # 6. Accepter cookies post-login et naviguer
-        if not navigate_to_consumption(driver):
-            return False
-
-        # 7. Basculer vers l'iframe
-        if not switch_to_iframe(driver):
-            return False
-
-        # 8. Sélectionner mode Heures
-        if not select_heures_mode(driver):
-            return False
-
-        # 9. BOUCLE SUR CHAQUE PÉRIODE DE 7 JOURS
+        # 3. BOUCLE SUR CHAQUE PÉRIODE DE 7 JOURS
         for i, (period_start, period_end) in enumerate(periods, 1):
             logger.info(f"\n{'='*70}")
             logger.info(
@@ -751,7 +784,7 @@ def download_consumption_data(  # noqa: C901
                 error_count += 1
                 continue
 
-        # 10. Résumé final
+        # 4. Résumé final
         logger.info("\n" + "=" * 70)
         logger.info("📊 RÉSUMÉ")
         logger.info("=" * 70)
@@ -817,7 +850,7 @@ def download_consumption_data(  # noqa: C901
                 logger.info("✅ Navigateur fermé")
 
 
-def main():
+def main() -> None:
     """Point d'entrée principal"""
     import argparse
 

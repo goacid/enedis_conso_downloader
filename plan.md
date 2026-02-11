@@ -22,18 +22,18 @@
 ## 🎯 Plan d'Amélioration Qualité
 
 ### Phase 1: Analyse Statique (Priorité Haute)
-- [ ] Ajouter mypy au workflow CI avec configuration stricte
-- [ ] Corriger les annotations de type manquantes dans `conso_downloader.py`
-- [ ] Configurer mypy dans `pyproject.toml`
+- [x] Ajouter mypy au workflow CI avec configuration stricte
+- [x] Corriger les annotations de type manquantes dans `conso_downloader.py`
+- [x] Configurer mypy dans `pyproject.toml`
 
 ### Phase 2: Couverture de Code (Priorité Haute)
-- [ ] Activer le rapport de couverture dans pytest (déjà configuré, vérifier seuil)
-- [ ] Définir un seuil minimum de couverture (ex: 80%)
+- [x] Activer le rapport de couverture dans pytest (déjà configuré, vérifier seuil)
+- [x] Définir un seuil minimum de couverture (ex: 80%)
 - [ ] Ajouter badge de couverture dans README.md
 
 ### Phase 3: Réduction de Complexité (Priorité Moyenne)
-- [ ] Refactoriser `download_consumption_data()` - extraire logique d'authentification
-- [ ] Refactoriser `select_date_range()` - simplifier navigation calendrier
+- [x] Refactoriser `download_consumption_data()` - extraire logique d'authentification
+- [x] Refactoriser `select_date_range()` - simplifier navigation calendrier
 - [ ] Refactoriser `navigate_to_consumption()` - extraire recherche de boutons
 
 ### Phase 4: Documentation (Priorité Moyenne)
