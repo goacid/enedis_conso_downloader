@@ -17,7 +17,7 @@ from typing import Optional, Tuple
 
 # Selenium imports
 from selenium import webdriver
-from selenium.common.exceptions import TimeoutException
+from selenium.common.exceptions import StaleElementReferenceException, TimeoutException
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
@@ -217,14 +217,26 @@ def setup_driver(download_dir: Optional[str] = None, headless: bool = False) -> 
 def accept_cookies(driver: webdriver.Chrome, button_id: str = "popin_tc_privacy_button_3") -> bool:
     """Accepte les cookies si le popup est présent"""
     try:
-        wait = WebDriverWait(driver, 5)
-        cookie_button = wait.until(EC.element_to_be_clickable((By.ID, button_id)))
-        driver.execute_script("arguments[0].click();", cookie_button)
+        # Tenter d'accepter les cookies avec gestion des éléments obsolètes (Stale)
+        wait = WebDriverWait(driver, 5, ignored_exceptions=(StaleElementReferenceException,))
+        
+        # On définit une fonction locale pour trouver et cliquer
+        def click_cookie_button(d: webdriver.Chrome) -> bool:
+            btn = d.find_element(By.ID, button_id)
+            if btn.is_displayed() and btn.is_enabled():
+                d.execute_script("arguments[0].click();", btn)
+                return True
+            return False
+
+        wait.until(click_cookie_button)
         logger.info(f"✅ Popup cookies accepté: {button_id}")
         time.sleep(1)  # Courte pause pour laisser le popup se fermer
         return True
     except TimeoutException:
         logger.debug("Pas de popup cookies détecté")
+        return False
+    except Exception as e:
+        logger.warning(f"⚠️ Erreur acceptation cookies: {e}")
         return False
 
 
@@ -663,10 +675,11 @@ def _authenticate_and_setup(driver: webdriver.Chrome, email: str, password: str)
 
     # Attendre que la page soit chargée (présence du bouton cookies ou formulaire)
     try:
-        WebDriverWait(driver, 5).until(
-            lambda d: d.find_element(By.ID, "popin_tc_privacy_button_3") or d.find_element(By.ID, "idToken1")
+        WebDriverWait(driver, 10).until(
+            lambda d: d.find_elements(By.ID, "popin_tc_privacy_button_3") or d.find_elements(By.ID, "idToken1")
         )
     except TimeoutException:
+        logger.warning("⚠️ Timeout attente chargement page (cookies ou login)")
         time.sleep(3)  # Fallback
 
     # 3. Accepter les cookies

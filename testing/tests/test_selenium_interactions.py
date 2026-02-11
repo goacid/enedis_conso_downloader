@@ -20,9 +20,20 @@ class TestAcceptCookies:
         # Setup
         mock_driver = MagicMock()
         mock_button = MagicMock()
+        mock_button.is_displayed.return_value = True
+        mock_button.is_enabled.return_value = True
+
         mock_wait = MagicMock()
-        mock_wait.until.return_value = mock_button
+        
+        # Configurer until pour exécuter la fonction de callback (nouveau comportement)
+        def side_effect(callback):
+            return callback(mock_driver)
+            
+        mock_wait.until.side_effect = side_effect
         mock_wait_class.return_value = mock_wait
+        
+        # Configurer find_element pour retourner le bouton quand appelé dans le callback
+        mock_driver.find_element.return_value = mock_button
 
         # Test
         result = accept_cookies(mock_driver, "test_button_id")
