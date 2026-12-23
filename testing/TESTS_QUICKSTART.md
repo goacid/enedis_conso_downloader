@@ -236,7 +236,7 @@ git push origin feature/ma-fonctionnalite
 - [pytest-cov](https://pytest-cov.readthedocs.io/)
 - [Documentation complète des tests](tests/README.md)
 - [Guide de contribution](CONTRIBUTING.md)
-- [Configuration GitHub Actions](.github/README.md)
+- [Configuration GitHub Actions](../.github/ACTIONS.md)
 
 ## ❓ FAQ
 

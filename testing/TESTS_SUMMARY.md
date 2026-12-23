@@ -38,7 +38,7 @@
 | Fichier | Description |
 |---------|-------------|
 | `.github/workflows/tests.yml` | Workflow GitHub Actions (12 environnements testés) |
-| `.github/README.md` | Documentation configuration CI/CD |
+| `.github/ACTIONS.md` | Documentation configuration CI/CD |
 
 ### 📖 Documentation
 
@@ -239,7 +239,7 @@ Pour plus de détails, consultez :
 - **Guide rapide** : `TESTS_QUICKSTART.md`
 - **Documentation tests** : `tests/README.md`
 - **Guide contribution** : `CONTRIBUTING.md`
-- **Configuration CI/CD** : `.github/README.md`
+- **Configuration CI/CD** : `.github/ACTIONS.md`
 
 ## 🆘 Support
 

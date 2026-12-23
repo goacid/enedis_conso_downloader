@@ -281,7 +281,7 @@ run_tests.bat clean
 -------------------------
 ✓ .github/workflows/
 ✓ .github/workflows/tests.yml
-✓ .github/README.md
+✓ .github/ACTIONS.md
 
 📖 Documentation :
 ------------------

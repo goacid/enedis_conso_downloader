@@ -1,5 +1,7 @@
 # Configuration GitHub Actions pour les Tests
 
+Pour installer et utiliser le projet, voir le [README principal](../README.md).
+
 ## 📋 Vue d'ensemble
 
 Ce projet utilise **GitHub Actions** pour exécuter automatiquement les tests sur chaque push et pull request.
