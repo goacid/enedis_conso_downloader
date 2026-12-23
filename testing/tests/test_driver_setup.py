@@ -8,6 +8,8 @@ import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 
@@ -89,3 +91,17 @@ class TestSetupDriver:
             assert mock_driver.execute_cdp_cmd.called
             # Vérifier que execute_script est appelé pour masquer webdriver
             assert mock_driver.execute_script.called
+
+    @pytest.mark.parametrize("disabled", ["false", "true"])
+    @patch("conso_downloader.webdriver.Chrome")
+    def test_sandbox_requires_explicit_opt_out(
+        self, mock_chrome: MagicMock, tmp_path: Path, disabled: str
+    ) -> None:
+        """Only disable the browser sandbox after an explicit opt-out."""
+        from conso_downloader import setup_driver
+
+        with patch.dict(os.environ, {"CHROME_NO_SANDBOX": disabled}):
+            setup_driver(str(tmp_path))
+
+        arguments = mock_chrome.call_args.kwargs["options"].arguments
+        assert ("--no-sandbox" in arguments) == (disabled == "true")

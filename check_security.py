@@ -12,6 +12,9 @@ from pathlib import Path
 
 def check_file_permissions(filepath: str, expected_mode: int, name: str) -> bool:
     """Vérifie les permissions d'un fichier"""
+    if os.path.islink(filepath):
+        print(f"❌ {name}: Lien symbolique refusé")
+        return False
     if not os.path.exists(filepath):
         print(f"⚠️  {name}: Fichier non trouvé ({filepath})")
         return False
@@ -110,12 +113,23 @@ def main() -> int:
     # Logs
     if os.path.exists("downloader.log"):
         checks.append(check_file_permissions("downloader.log", 0o600, "Logs"))
+        for index in range(1, 4):
+            backup = Path(f"downloader.log.{index}")
+            if backup.exists() or backup.is_symlink():
+                checks.append(
+                    check_file_permissions(str(backup), 0o600, "Logs archivés")
+                )
     else:
         print("⚠️  downloader.log: Non trouvé (normal si jamais exécuté)")
 
     # Downloads directory
     if os.path.exists("downloads"):
         checks.append(check_file_permissions("downloads", 0o700, "Downloads"))
+        for export in Path("downloads").iterdir():
+            if export.suffix.lower() in {".xlsx", ".xls", ".csv"}:
+                checks.append(
+                    check_file_permissions(str(export), 0o600, "Export")
+                )
     else:
         print("⚠️  downloads/: Non trouvé (sera créé au premier téléchargement)")
 

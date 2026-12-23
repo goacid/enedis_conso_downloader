@@ -51,6 +51,16 @@ class TestCheckFilePermissions:
         result = check_file_permissions("/non/existent/file.txt", 0o600, "Test File")
         assert result is False
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="Permissions Unix uniquement")
+    def test_symlink_refused(self, tmp_path: Path) -> None:
+        """Reject a symlink even when its target has private permissions."""
+        target = tmp_path / "target"
+        target.touch(mode=0o600)
+        link = tmp_path / "log"
+        link.symlink_to(target)
+
+        assert check_file_permissions(str(link), 0o600, "Log") is False
+
 
 class TestCheckEnvVars:
     """Tests pour check_env_vars"""

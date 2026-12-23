@@ -78,6 +78,7 @@ class TestLoginStep1Email:
         # Setup
         mock_driver = MagicMock()
         mock_email_field = MagicMock()
+        mock_driver.current_url = "https://mon-compte.enedis.fr/"
         mock_button = MagicMock()
         mock_button.is_enabled.return_value = True
 
@@ -125,6 +126,7 @@ class TestLoginStep2Password:
         # Setup
         mock_driver = MagicMock()
         mock_password_field = MagicMock()
+        mock_driver.current_url = "https://mon-compte.enedis.fr/"
         mock_button = MagicMock()
 
         mock_wait = MagicMock()

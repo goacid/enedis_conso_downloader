@@ -7,7 +7,6 @@ Version automatique sans interactions manuelles - VERSION SÉCURISÉE
 import logging
 import os
 import secrets
-import stat
 import sys
 import time
 import warnings
@@ -15,6 +14,7 @@ from datetime import datetime, timedelta
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Optional, Tuple
+from urllib.parse import urlsplit
 
 # Selenium imports
 from selenium import webdriver
@@ -27,6 +27,34 @@ from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
+
+
+def validate_enedis_url(url: str) -> None:
+    """Reject non-HTTPS URLs and origins outside the Enedis account portals."""
+    allowed_hosts = {
+        "mon-compte-particulier.enedis.fr",
+        "mon-compte.enedis.fr",
+    }
+    try:
+        if not isinstance(url, str) or any(
+            ord(character) <= 32 or ord(character) == 127 for character in url
+        ):
+            raise ValueError
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname not in allowed_hosts
+            or parsed.port not in (None, 443)
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            raise ValueError
+    except ValueError as error:
+        raise ValueError(
+            "URL refusée : utilisez un portail de compte Enedis en HTTPS "
+            "sur le port 443, sans identifiants dans l'URL"
+        ) from error
+
 
 # Configuration sécurisée via variables d'environnement OU config
 try:
@@ -59,13 +87,27 @@ if not EMAIL or not PASSWORD:
     sys.exit(1)
 
 # Validation de la sécurité de l'URL
-if BASE_URL and not BASE_URL.startswith("https://"):
-    print("❌ ERREUR: BASE_URL doit utiliser HTTPS pour la sécurité!")
-    print(f"URL fournie: {BASE_URL}")
+try:
+    validate_enedis_url(BASE_URL)
+except ValueError as error:
+    print(f"❌ ERREUR: {error}")
     sys.exit(1)
 
 # Configuration du logging avec rotation automatique
 LOG_FILE = "downloader.log"
+
+# Chromium inherits this mask for newly downloaded files as well as log rotation.
+os.umask(0o077)
+try:
+    for index in range(4):
+        log_path = Path(LOG_FILE if index == 0 else f"{LOG_FILE}.{index}")
+        if log_path.is_symlink():
+            raise OSError("Les liens symboliques sont refusés pour les logs")
+        if log_path.exists():
+            log_path.chmod(0o600)
+except OSError as error:
+    print(f"❌ Impossible de protéger les logs : {error}", file=sys.stderr)
+    sys.exit(1)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -76,14 +118,6 @@ logging.basicConfig(
     ],
 )
 logger = logging.getLogger(__name__)
-
-# Définir les permissions du fichier log (600 = lecture/écriture propriétaire uniquement)
-if os.path.exists(LOG_FILE):
-    try:
-        os.chmod(LOG_FILE, stat.S_IRUSR | stat.S_IWUSR)  # 600
-        logger.debug("🔒 Permissions log définies: 600 (propriétaire uniquement)")
-    except Exception:
-        pass  # Ignorer si impossible (Windows par exemple)
 
 # Désactiver les warnings et erreurs de fermeture de Selenium/urllib3
 logging.getLogger("urllib3").setLevel(logging.ERROR)
@@ -175,7 +209,13 @@ def setup_driver(download_dir: Optional[str] = None, headless: bool = False) -> 
     if download_dir is None:
         download_dir = os.path.join(os.getcwd(), "downloads")
 
-    os.makedirs(download_dir, exist_ok=True)
+    directory = Path(download_dir)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory.chmod(0o700)
+    for export in directory.iterdir():
+        if export.is_file() and not export.is_symlink():
+            if export.suffix.lower() in {".xlsx", ".xls", ".csv"}:
+                export.chmod(0o600)
 
     options = Options()
 
@@ -186,7 +226,15 @@ def setup_driver(download_dir: Optional[str] = None, headless: bool = False) -> 
     else:
         logger.info("👁️  Mode visible activé (navigateur visible)")
 
-    options.add_argument("--no-sandbox")
+    no_sandbox = os.getenv("CHROME_NO_SANDBOX", "false").lower()
+    if no_sandbox not in {"true", "false", "1", "0"}:
+        raise ValueError("CHROME_NO_SANDBOX doit valoir true, false, 1 ou 0")
+    if no_sandbox in {"true", "1"}:
+        options.add_argument("--no-sandbox")
+        logger.warning(
+            "⚠️ Sandbox Chromium désactivé explicitement ; "
+            "utilisez uniquement un environnement isolé"
+        )
     options.add_argument("--disable-dev-shm-usage")
     options.add_argument("--disable-blink-features=AutomationControlled")
     options.add_experimental_option("excludeSwitches", ["enable-automation"])
@@ -258,10 +306,11 @@ def login_step1_email(driver: webdriver.Chrome, email: str) -> bool:
 
         # Attendre le champ email
         email_field = wait.until(EC.presence_of_element_located((By.ID, "idToken1")))
+        validate_enedis_url(driver.current_url)
         email_field.clear()
         email_field.send_keys(email)
         # Ne PAS logger l'email complet - sécurité
-        email_masked = email[:3] + "***@" + email.split("@")[1] if "@" in email else "***"
+        email_masked = mask_sensitive_data(email)
         logger.info(f"✅ Email saisi: {email_masked}")
 
         # Attendre résolution captcha en temps réel
@@ -279,6 +328,7 @@ def login_step1_email(driver: webdriver.Chrome, email: str) -> bool:
 
         # Cliquer sur Suivant
         submit_button = driver.find_element(By.ID, "idToken3_0")
+        validate_enedis_url(driver.current_url)
         driver.execute_script("arguments[0].click();", submit_button)
         logger.info("✅ Formulaire email soumis")
 
@@ -301,12 +351,14 @@ def login_step2_password(driver: webdriver.Chrome, password: str) -> bool:
 
         # Attendre le champ mot de passe
         password_field = wait.until(EC.presence_of_element_located((By.ID, "idToken2")))
+        validate_enedis_url(driver.current_url)
         password_field.clear()
         password_field.send_keys(password)
         logger.info("✅ Mot de passe saisi")
 
         # Cliquer sur Connexion
         submit_button = driver.find_element(By.ID, "idToken4_0")
+        validate_enedis_url(driver.current_url)
         driver.execute_script("arguments[0].click();", submit_button)
         logger.info("✅ Connexion en cours...")
 
@@ -705,13 +757,16 @@ def visualize_and_download(
 
         def download_completed(_driver: webdriver.Chrome) -> bool:
             """Vérifie un fichier final nouveau ou remplacé dans le dossier."""
-            return any(
-                path.is_file()
-                and path.suffix.lower() not in {".crdownload", ".tmp", ".part"}
-                and path.stat().st_size > 0
-                and previous_files.get(path) != path.stat().st_mtime_ns
-                for path in directory.iterdir()
-            )
+            for path in directory.iterdir():
+                if (
+                    path.is_file() and not path.is_symlink()
+                    and path.suffix.lower() in {".xlsx", ".xls", ".csv"}
+                    and path.stat().st_size > 0
+                    and previous_files.get(path) != path.stat().st_mtime_ns
+                ):
+                    path.chmod(0o600)
+                    return True
+            return False
 
         WebDriverWait(driver, 60).until(download_completed)
         logger.info("✅ Fichier téléchargé et non vide")
@@ -767,8 +822,9 @@ def _authenticate_and_setup(driver: webdriver.Chrome, email: str, password: str)
         bool: True si succès, False sinon
     """
     # 2. Accéder à la page
+    validate_enedis_url(BASE_URL)
     driver.get(BASE_URL)
-    logger.info(f"📍 Page chargée: {BASE_URL}")
+    logger.info(f"📍 Page chargée: https://{urlsplit(BASE_URL).hostname}/")
 
     # Attendre que la page soit chargée (présence du bouton cookies ou formulaire)
     try:

@@ -19,6 +19,7 @@ services:
       LOOP: ${LOOP:-false}
       INTERVAL: ${INTERVAL:-30}
       TZ: ${TZ:-Europe/Paris}
+      CHROME_NO_SANDBOX: ${CHROME_NO_SANDBOX:-true}
     volumes:
       - consumption:/data
 

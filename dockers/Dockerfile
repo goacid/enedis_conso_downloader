@@ -3,6 +3,7 @@ FROM python:3.12-slim-bookworm
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
+    CHROME_NO_SANDBOX=true \
     TZ=Europe/Paris \
     LOOP=false \
     INTERVAL=30

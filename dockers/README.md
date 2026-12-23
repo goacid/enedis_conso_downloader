@@ -47,6 +47,7 @@ Les variables exportées dans le shell prennent priorité sur ce fichier.
 | `LOOP` | `false` | `true` / `1` pour répéter, `false` / `0` pour un seul passage |
 | `INTERVAL` | `30` | Entier strictement positif, en minutes, utilisé en boucle |
 | `TZ` | `Europe/Paris` | Fuseau utilisé pour les dates par défaut et les logs |
+| `CHROME_NO_SANDBOX` | `true` dans Docker | Désactivation explicite du sandbox ; `false` / `0` si l'hôte Docker permet son fonctionnement |
 
 Les dates doivent être valides, ordonnées, non futures et espacées d'au plus
 365 jours. Le script découpe la période en exports de 7 jours maximum.
@@ -131,8 +132,17 @@ configuration locale, les logs ou les XLSX.
 - Docker transmet les identifiants comme variables d'environnement : les
   administrateurs du daemon peuvent les inspecter. Protéger l'accès à Docker.
 - Aucun port n'est exposé. Aucun navigateur graphique n'est nécessaire.
-- Safe Browsing reste activé. Le script existant désactive le sandbox Chromium ;
-  le conteneur ne doit pas être utilisé pour naviguer sur des sites arbitraires.
+- Safe Browsing reste activé. Hors Docker, le sandbox Chromium est activé par
+  défaut. L'image définit explicitement `CHROME_NO_SANDBOX=true` pour rester
+  compatible avec les restrictions Docker sur les espaces de noms Linux.
+  Cette exception est journalisée et constitue un risque résiduel ; n'ajoutez
+  pas `privileged: true`, de capacités ou un profil seccomp non confiné pour
+  contourner les restrictions. Utiliser `CHROME_NO_SANDBOX=false` uniquement si
+  le sandbox fonctionne sur votre hôte Docker.
+- Les identifiants ne sont saisis que sur les deux origines HTTPS autorisées :
+  `mon-compte-particulier.enedis.fr` et `mon-compte.enedis.fr` (port 443).
+- Les nouveaux logs, leurs rotations et les exports sont privés (`600`) ;
+  le dossier de téléchargement est privé (`700`).
 - Une connexion Internet et un compte disposant des données et autorisations
   Enedis restent nécessaires. Un captcha ou une panne du portail peut échouer.
 - En cas de permissions sur `/data`, vérifier l'UID/GID 1000 du dossier monté.

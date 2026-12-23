@@ -130,6 +130,16 @@ LOG_FILE = "./downloader.log"
 - Ne JAMAIS committer vos identifiants
 - Utiliser des permissions restrictives : `chmod 600 config.py .env`
 
+La connexion n'accepte que les origines HTTPS `mon-compte-particulier.enedis.fr`
+et `mon-compte.enedis.fr`, sur le port 443, sans identifiants dans l'URL.
+Ces origines sont vérifiées avant la saisie de l'email et du mot de passe :
+une redirection vers un autre site est refusée.
+Le processus utilise un umask `077`, protège les logs (y compris les rotations)
+et les exports en `600`, et le dossier de téléchargement en `700`.
+Le sandbox Chromium est activé par défaut. Sa désactivation exige
+`CHROME_NO_SANDBOX=true` et déclenche un avertissement ; Docker utilise
+explicitement cette exception pour les hôtes qui bloquent les espaces de noms.
+
 ### 4. Vérification de la sécurité
 
 ```bash
@@ -338,13 +348,14 @@ EOF
 chmod 600 config.py
 ```
 
-### Erreur : "BASE_URL doit utiliser HTTPS"
+### Erreur : "URL refusée"
 
 ```
-❌ ERREUR: BASE_URL doit utiliser HTTPS pour la sécurité!
+❌ ERREUR: URL refusée : utilisez un portail de compte Enedis en HTTPS ...
 ```
 
-**Solution** : Vérifiez que BASE_URL commence par `https://`
+**Solution** : Utilisez une des deux origines de compte Enedis autorisées en
+HTTPS, sans port personnalisé ni identifiants dans l'URL.
 
 ```bash
 # Dans .env ou config.py

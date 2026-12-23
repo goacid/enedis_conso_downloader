@@ -4,10 +4,11 @@ Tests de sécurité
 
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -32,6 +33,61 @@ class TestCredentialsValidation:
 
             assert conso_downloader.EMAIL == "test@example.com"
             assert conso_downloader.PASSWORD == "TestPass123"
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "",
+            "http://mon-compte.enedis.fr/",
+            "https://example.com/",
+            "https://mon-compte.enedis.fr.example.com/",
+            "https://mon-compte.enedis.fr:8443/",
+            "https://mon-compte.enedis.fr:not-a-port/",
+            "https://secret@mon-compte.enedis.fr/",
+            "https://mon-compte.enedis.fr/\n",
+            "https://127.0.0.1/",
+        ],
+    )
+    def test_reject_untrusted_origin(self, url: str) -> None:
+        """Reject arbitrary hosts, credentials, ports and malformed URLs."""
+        from conso_downloader import validate_enedis_url
+
+        with pytest.raises(ValueError) as error:
+            validate_enedis_url(url)
+        assert "secret" not in str(error.value)
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://mon-compte-particulier.enedis.fr/",
+            "https://mon-compte.enedis.fr:443/login?oauth=example",
+        ],
+    )
+    def test_accept_enedis_origin(self, url: str) -> None:
+        """Preserve legitimate entry and OAuth account portals."""
+        from conso_downloader import validate_enedis_url
+
+        validate_enedis_url(url)
+
+    @pytest.mark.parametrize(
+        "function_name", ["login_step1_email", "login_step2_password"]
+    )
+    @patch("conso_downloader.WebDriverWait")
+    def test_redirect_never_receives_credentials(
+        self, mock_wait: MagicMock, function_name: str
+    ) -> None:
+        """Do not send credentials to a page redirected outside Enedis."""
+        import conso_downloader
+
+        field = MagicMock()
+        driver = MagicMock()
+        driver.current_url = "https://untrusted.example/"
+        mock_wait.return_value.until.return_value = field
+        login = getattr(conso_downloader, function_name)
+
+        assert login(driver, "test-only-secret") is False
+        field.send_keys.assert_not_called()
+        driver.execute_script.assert_not_called()
 
     def test_https_url_validation(self):
         """Test que seules les URLs HTTPS sont acceptées"""
@@ -89,37 +145,53 @@ class TestFilePermissions:
     """Tests des permissions de fichiers"""
 
     @pytest.mark.skipif(sys.platform == "win32", reason="Permissions Unix uniquement")
-    def test_log_file_permissions(self):
-        """Test que le fichier de log a les bonnes permissions (600)"""
-        with tempfile.NamedTemporaryFile(delete=False) as f:
-            log_file = f.name
-
-        try:
-            # Simuler la création du fichier de log
-            Path(log_file).touch()
-            os.chmod(log_file, stat.S_IRUSR | stat.S_IWUSR)  # 600
-
-            # Vérifier les permissions
-            file_stat = os.stat(log_file)
-            file_mode = stat.S_IMODE(file_stat.st_mode)
-
-            assert file_mode == 0o600
-        finally:
-            os.unlink(log_file)
+    def test_log_file_permissions(self, tmp_path: Path):
+        """Protect existing and newly rotated logs under a permissive umask."""
+        (tmp_path / "downloader.log.2").write_text("test-only")
+        (tmp_path / "downloader.log.2").chmod(0o644)
+        environment = dict(
+            os.environ,
+            ACCOUNT_EMAIL="test@example.com",
+            ACCOUNT_PASSWORD="test-only",
+            BASE_URL="https://mon-compte-particulier.enedis.fr/",
+            PYTHONPATH=str(Path(__file__).parents[2]),
+        )
+        subprocess.run(
+            [
+                sys.executable, "-c",
+                "import os; os.umask(0o022); "
+                "import conso_downloader as app; "
+                "app.logger.info('test-only'); "
+                "handler=next(h for h in app.logging.getLogger().handlers "
+                "if isinstance(h, app.RotatingFileHandler)); "
+                "handler.doRollover(); app.logger.info('test-only')",
+            ],
+            cwd=tmp_path, env=environment, check=True,
+            capture_output=True, text=True,
+        )
+        files = list(tmp_path.glob("downloader.log*"))
+        assert len(files) >= 2
+        assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in files)
 
     @pytest.mark.skipif(sys.platform == "win32", reason="Permissions Unix uniquement")
-    def test_download_dir_permissions(self):
-        """Test que le répertoire de téléchargement a les bonnes permissions (700)"""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            download_dir = os.path.join(temp_dir, "downloads")
-            os.makedirs(download_dir)
-            os.chmod(download_dir, stat.S_IRWXU)  # 700
+    @patch("conso_downloader.webdriver.Chrome")
+    def test_download_dir_permissions(
+        self, mock_chrome: MagicMock, tmp_path: Path
+    ):
+        """Repair existing public directories and exports before browser use."""
+        from conso_downloader import setup_driver
 
-            # Vérifier les permissions
-            dir_stat = os.stat(download_dir)
-            dir_mode = stat.S_IMODE(dir_stat.st_mode)
+        directory = tmp_path / "downloads"
+        directory.mkdir()
+        directory.chmod(0o755)
+        export = directory / "test.xlsx"
+        export.write_bytes(b"test-only")
+        export.chmod(0o644)
 
-            assert dir_mode == 0o700
+        setup_driver(str(directory))
+
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+        assert stat.S_IMODE(export.stat().st_mode) == 0o600
 
 
 class TestAntiDetection:
