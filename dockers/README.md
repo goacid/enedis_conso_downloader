@@ -2,7 +2,7 @@
 
 Image Python slim avec Chromium et ChromeDriver Debian compatibles, sans bureau,
 serveur web ni installation des outils de développement. Le conteneur tourne
-avec l'utilisateur non privilégié `downloader` (UID/GID 1000).
+avec l'UID/GID 1000 par défaut, configurable pour le dossier monté.
 Il lance automatiquement le script existant en **mode headless**.
 
 ## Lancement avec Compose
@@ -15,7 +15,38 @@ Depuis la racine du dépôt, commencer par `cd dockers`.
 cp .env.example .env
 chmod 600 .env
 # Renseigner ACCOUNT_EMAIL et ACCOUNT_PASSWORD dans .env.
+mkdir -p .data/downloads
+chmod 700 .data .data/downloads
+# Ajuster CONTAINER_UID/CONTAINER_GID dans .env comme indiqué ci-dessous.
 docker compose up --build
+```
+
+**Permissions du dossier monté : modifier `.env`, pas `.env.example`.**
+Le fichier [.env.example](./.env.example) est le modèle partagé ; `.env` est
+votre configuration locale, créée par la commande `cp` ci-dessus.
+
+- Docker standard : renseigner `CONTAINER_UID` et `CONTAINER_GID` avec les
+  résultats de `id -u` et `id -g`, afin d'utiliser votre utilisateur hôte.
+- Docker **rootless** : remplacer les deux lignes dans `.env` par :
+
+  ```dotenv
+  CONTAINER_UID=0
+  CONTAINER_GID=0
+  ```
+
+  L'UID 0 du conteneur correspond alors à votre utilisateur hôte non privilégié,
+  et non au root de l'hôte. L'UID 1000 du conteneur est mappé vers un autre
+  utilisateur, qui ne peut pas écrire dans votre dossier `.data` privé.
+  Ne pas appliquer ce réglage à Docker standard.
+
+Pour reconnaître le mode rootless : `docker info --format '{{json .SecurityOptions}}'`
+doit contenir `rootless`. Ce réglage conserve les fichiers accessibles depuis
+l'hôte avec des permissions privées, sans `chmod 777` ni ajout de privilèges.
+
+Si le conteneur existe déjà, appliquer les changements de `.env` avec :
+
+```bash
+docker compose up --build --force-recreate
 ```
 
 Compose résout `context: ..` depuis le dossier de [compose.yaml](./compose.yaml),
@@ -48,6 +79,8 @@ Les variables exportées dans le shell prennent priorité sur ce fichier.
 | `INTERVAL` | `30` | Entier strictement positif, en minutes, utilisé en boucle |
 | `TZ` | `Europe/Paris` | Fuseau utilisé pour les dates par défaut et les logs |
 | `CHROME_NO_SANDBOX` | `true` dans Docker | Désactivation explicite du sandbox ; `false` / `0` si l'hôte Docker permet son fonctionnement |
+| `CONTAINER_UID` | `1000` | UID du processus ; votre UID avec Docker standard, `0` avec Docker rootless |
+| `CONTAINER_GID` | `1000` | GID du processus ; votre GID avec Docker standard, `0` avec Docker rootless |
 
 Les dates doivent être valides, ordonnées, non futures et espacées d'au plus
 365 jours. Le script découpe la période en exports de 7 jours maximum.
@@ -75,33 +108,25 @@ automatiquement dans le profil Chrome temporaire.
 
 ## Volume et récupération des XLSX
 
-Compose crée le volume nommé `consumption` (préfixé par le nom du projet).
-Il est monté sur `/data`, avec les **XLSX dans `/data/downloads`** et les logs
-rotatifs dans `/data/downloader.log`. Il survit aux arrêts et recréations.
+Compose monte **`dockers/.data/` directement sur `/data`**, sans volume nommé :
 
-Copier les résultats sur l'hôte, même après l'arrêt du conteneur :
+| Dans le conteneur | Sur l'hôte, depuis la racine du dépôt |
+| --- | --- |
+| `/data/downloads/` | `dockers/.data/downloads/` — XLSX |
+| `/data/downloader.log` | `dockers/.data/downloader.log` — logs et rotations |
 
-```bash
-docker compose cp downloader:/data/downloads ./xls
-```
+Aucune commande `docker compose cp` n'est nécessaire. Les fichiers restent sur
+l'hôte après `stop`, `down` ou la recréation du conteneur, et sont ignorés par Git.
+Le chemin `./.data` est relatif au dossier de [compose.yaml](./compose.yaml),
+quel que soit le dossier depuis lequel vous lancez Compose.
 
-Cette commande crée `dockers/xls` dans le dépôt.
+Créez `.data/downloads` avant le lancement : Compose refuse un dossier absent
+plutôt que de le créer automatiquement avec un propriétaire inadapté.
 
-`docker compose down` conserve le volume.
-**Ne pas ajouter `-v`**, sauf pour supprimer volontairement toutes les données.
-
-Pour utiliser un dossier de l'hôte à la place du volume nommé, remplacer la
-ligne `consumption:/data` dans [compose.yaml](./compose.yaml) par `./data:/data`.
-Créer préalablement ce dossier, accessible à l'UID/GID 1000 :
-
-```bash
-mkdir -p data/downloads
-sudo chown -R 1000:1000 data
-chmod 700 data data/downloads
-```
-
-Le dossier `./data` est relatif à `dockers/`. Les fichiers XLSX seront alors
-directement disponibles dans `dockers/data/downloads/`.
+Si vous utilisiez l'ancien volume nommé `consumption`, les fichiers déjà stockés
+n'y sont pas déplacés automatiquement. Copiez-les depuis l'ancien conteneur
+avant sa recréation ; ne supprimez pas l'ancien volume avant d'avoir récupéré
+vos données.
 
 ## Sans Compose
 
@@ -111,10 +136,15 @@ Construire depuis `dockers/`, avec la racine du dépôt comme contexte :
 docker build -f Dockerfile -t enedis-conso-downloader:local ..
 # Exporter ACCOUNT_EMAIL et ACCOUNT_PASSWORD dans le shell au préalable.
 docker run --rm --init \
+  --cap-drop ALL --security-opt no-new-privileges \
   --env ACCOUNT_EMAIL --env ACCOUNT_PASSWORD \
-  --mount type=volume,source=enedis-consumption,target=/data \
+  --user "$(id -u):$(id -g)" \
+  --mount type=bind,source="$(pwd)/.data",target=/data \
   enedis-conso-downloader:local
 ```
+
+Avec Docker rootless, remplacer `--user "$(id -u):$(id -g)"` par `--user 0:0`.
+Préparer `.data/downloads` comme pour Compose.
 
 Ajouter `--env START_DATE`, `--env END_DATE`, `--env LOOP` ou `--env INTERVAL`
 pour transmettre ces variables si elles sont exportées dans le shell.
@@ -145,7 +175,8 @@ configuration locale, les logs ou les XLSX.
   le dossier de téléchargement est privé (`700`).
 - Une connexion Internet et un compte disposant des données et autorisations
   Enedis restent nécessaires. Un captcha ou une panne du portail peut échouer.
-- En cas de permissions sur `/data`, vérifier l'UID/GID 1000 du dossier monté.
+- En cas de permissions sur `/data`, vérifier `CONTAINER_UID`/`CONTAINER_GID`
+  et le mode rootless ou standard du daemon comme indiqué au démarrage.
 - Consulter `docker compose logs downloader` pour
   diagnostiquer un échec. Une période n'est réussie qu'après réception d'un
   fichier non vide ; le téléchargement est attendu jusqu'à 60 secondes.

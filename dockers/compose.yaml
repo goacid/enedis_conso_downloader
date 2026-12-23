@@ -5,6 +5,7 @@ services:
       context: ..
       dockerfile: dockers/Dockerfile
     image: enedis-conso-downloader:local
+    user: "${CONTAINER_UID:-1000}:${CONTAINER_GID:-1000}"
     init: true
     shm_size: "256mb"
     security_opt:
@@ -21,7 +22,8 @@ services:
       TZ: ${TZ:-Europe/Paris}
       CHROME_NO_SANDBOX: ${CHROME_NO_SANDBOX:-true}
     volumes:
-      - consumption:/data
-
-volumes:
-  consumption:
+      - type: bind
+        source: ./.data
+        target: /data
+        bind:
+          create_host_path: false
