@@ -4,8 +4,8 @@ Copiez ce fichier vers config.py et renseignez vos informations
 """
 
 # Identifiants Enedis, remplacez par vos vraies valeurs ou utilisez des variables d'environnement
-EMAIL = "em@mai.l"
-PASSWORD = "XXXXXXX!%"
+EMAIL = ""
+PASSWORD = ""
 
 # Configuration du navigateur
 CHROME_DRIVER_PATH = None  # None pour utiliser le PATH système, ou chemin vers chromedriver

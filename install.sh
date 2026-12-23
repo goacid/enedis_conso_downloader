@@ -1,13 +1,15 @@
 #!/bin/bash
 
-# Script d'installation pour le récupérateur de données de consommation electrique avec environnement virtuel
+# Script d'installation du récupérateur Enedis dans un environnement virtuel.
 
-set -e
+set -Eeuo pipefail
 
-echo "🔧 Installation du récupérateur de données de consommation electrique avec environnement virtuel..."
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
 
-# Vérification de Python
-if ! command -v python3 &> /dev/null; then
+echo "🔧 Installation du récupérateur de données Enedis..."
+
+if ! command -v python3 >/dev/null 2>&1; then
     echo "❌ Python 3 n'est pas installé"
     echo "Installation: sudo apt-get install python3 python3-venv python3-pip"
     exit 1
@@ -15,7 +17,6 @@ fi
 
 echo "✅ Python 3 détecté: $(python3 --version)"
 
-# Créer environnement virtuel si inexistant
 if [ ! -d ".venv" ]; then
     echo "🔧 Création de l'environnement virtuel..."
     python3 -m venv .venv
@@ -24,62 +25,70 @@ else
     echo "✅ Environnement virtuel déjà existant"
 fi
 
-# Activer l'environnement virtuel
-echo "🔄 Activation de l'environnement virtuel..."
-source .venv/bin/activate
+VENV_PYTHON="$SCRIPT_DIR/.venv/bin/python"
+if [ ! -x "$VENV_PYTHON" ]; then
+    echo "❌ L'environnement virtuel est invalide: $VENV_PYTHON"
+    exit 1
+fi
 
-# Mettre à jour pip
 echo "📦 Mise à jour de pip..."
-pip install --upgrade pip
+"$VENV_PYTHON" -m pip install --upgrade pip
 
-# Installation des dépendances Python dans l'environnement virtuel
-echo "📦 Installation des dépendances Python dans l'environnement virtuel..."
-pip install -r requirements.txt
+echo "📦 Installation des dépendances Python..."
+"$VENV_PYTHON" -m pip install -r "$SCRIPT_DIR/requirements.txt"
 
-# Installation de ChromeDriver (Ubuntu/Debian)
-if command -v apt-get &> /dev/null; then
-    echo "🌐 Installation de ChromeDriver..."
-    sudo apt-get update
-    sudo apt-get install -y chromium-chromedriver
-    
-    # Vérifier l'installation
-    if command -v chromedriver &> /dev/null; then
+if command -v chromedriver >/dev/null 2>&1; then
+    echo "✅ ChromeDriver détecté: $(chromedriver --version)"
+elif command -v apt-get >/dev/null 2>&1; then
+    echo "🌐 ChromeDriver non trouvé; tentative d'installation..."
+    if [ "$(id -u)" -eq 0 ]; then
+        apt-get update
+        apt-get install -y chromium-chromedriver
+    elif command -v sudo >/dev/null 2>&1; then
+        sudo -A apt-get update
+        sudo -A apt-get install -y chromium-chromedriver
+    else
+        echo "⚠️  sudo n'est pas disponible; installez chromium-chromedriver manuellement"
+    fi
+
+    if command -v chromedriver >/dev/null 2>&1; then
         echo "✅ ChromeDriver installé: $(chromedriver --version)"
     else
-        echo "⚠️  ChromeDriver non trouvé dans PATH, installation manuelle nécessaire"
-        echo "Téléchargez depuis: https://chromedriver.chromium.org/"
+        echo "⚠️  ChromeDriver non trouvé dans PATH"
+        echo "Installez manuellement une version compatible avec Chrome"
     fi
 else
     echo "⚠️  Système non Debian/Ubuntu détecté"
-    echo "Installation manuelle de ChromeDriver nécessaire:"
+    echo "Installez manuellement ChromeDriver et Chrome:"
     echo "https://chromedriver.chromium.org/"
 fi
 
-# Création du fichier de configuration
-if [ ! -f "config.py" ]; then
+if [ ! -f "$SCRIPT_DIR/config.py" ]; then
+    if [ ! -f "$SCRIPT_DIR/config_example.py" ]; then
+        echo "❌ Modèle de configuration introuvable: config_example.py"
+        exit 1
+    fi
+
     echo "⚙️  Création du fichier de configuration..."
-    cp config.example.py config.py
-    echo "✅ Fichier config.py créé"
-    echo ""
-    echo "🔑 IMPORTANT: Éditez config.py et renseignez vos identifiants Enedis"
-    echo "   _USERNAME = \"votre_email@example.com\""
-    echo "   PASSWORD = \"votre_mot_de_passe\""
+    cp "$SCRIPT_DIR/config_example.py" "$SCRIPT_DIR/config.py"
+    chmod 600 "$SCRIPT_DIR/config.py"
+    echo "✅ Fichier config.py créé avec les permissions 600"
+    echo "🔑 IMPORTANT: éditez config.py ou utilisez ACCOUNT_EMAIL/ACCOUNT_PASSWORD"
 else
     echo "✅ Fichier config.py existe déjà"
+    chmod 600 "$SCRIPT_DIR/config.py"
 fi
 
-# Création du dossier de téléchargement
-mkdir -p downloads
-echo "✅ Dossier downloads créé"
+mkdir -p "$SCRIPT_DIR/downloads"
+chmod 700 "$SCRIPT_DIR/downloads"
+echo "✅ Dossier downloads créé avec les permissions 700"
 
 echo ""
 echo "🎉 Installation terminée !"
 echo ""
 echo "Prochaines étapes:"
 echo "1. Activez l'environnement virtuel: source .venv/bin/activate"
-echo "2. Éditez config.py avec vos identifiants Enedis"
-echo "3. Testez la configuration: python test_setup.py"
-echo "4. Premier test: python conso_downloader.py --start \"2024-01-01\" --end \"2024-01-07\" "
+echo "2. Éditez config.py ou exportez vos identifiants Enedis"
+echo "3. Vérifiez la sécurité: python check_security.py"
+echo "4. Affichez l'aide: python conso_downloader.py --help"
 echo ""
-echo "⚠️  N'oubliez pas d'activer l'environnement virtuel à chaque utilisation:"
-echo "source .venv/bin/activate"
