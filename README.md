@@ -17,6 +17,9 @@ Ce projet n'est pas une API officielle Enedis. Il nécessite un compte ayant
 accès au compteur et aux données souhaitées ; les changements du portail,
 les captchas et les indisponibilités du service peuvent interrompre le parcours.
 
+Les évolutions et consignes de migration sont dans les
+[notes de version](CHANGELOG.md).
+
 ## Sommaire
 
 - [Démarrage rapide avec Docker](#démarrage-rapide-avec-docker)
