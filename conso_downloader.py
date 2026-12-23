@@ -13,11 +13,16 @@ import time
 import warnings
 from datetime import datetime, timedelta
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from typing import Optional, Tuple
 
 # Selenium imports
 from selenium import webdriver
-from selenium.common.exceptions import StaleElementReferenceException, TimeoutException
+from selenium.common.exceptions import (
+    StaleElementReferenceException,
+    TimeoutException,
+    WebDriverException,
+)
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
@@ -193,6 +198,12 @@ def setup_driver(download_dir: Optional[str] = None, headless: bool = False) -> 
         "download.prompt_for_download": False,
         "download.directory_upgrade": True,
         "safebrowsing.enabled": True,
+        # Allow consecutive exports only from the Enedis measurements portal.
+        "profile.content_settings.exceptions.automatic_downloads": {
+            "https://frontend-mes-mesures-prm-cloud.enedis.fr:443,*": {
+                "setting": 1,
+            },
+        },
     }
     options.add_experimental_option("prefs", prefs)
 
@@ -377,24 +388,46 @@ def switch_to_iframe(driver: webdriver.Chrome) -> bool:
         for iframe in iframes:
             src = iframe.get_attribute("src") or ""
             if "mes-mesures" in src or "donnees-de-mesures" in src:
+                # Reserve space before the asynchronous portal resizer runs.
+                resized = driver.execute_script(
+                    "const collapsed = "
+                    "arguments[0].getBoundingClientRect().height === 0;"
+                    "arguments[0].style.minHeight = window.innerHeight + 'px';"
+                    "return collapsed;",
+                    iframe,
+                )
+                if resized:
+                    logger.warning(
+                        "⚠️ Iframe à hauteur nulle : hauteur minimale rétablie"
+                    )
                 driver.switch_to.frame(iframe)
                 logger.info("✅ Basculé vers iframe des mesures")
 
                 # Attendre que le DOM de l'iframe soit complètement chargé
                 WebDriverWait(driver, 10).until(lambda d: d.execute_script("return document.readyState") == "complete")
 
-                # Attendre que le contenu Angular soit chargé (bouton Heures dispo)
+                # Current portals expose a data-type selector before hourly mode.
                 try:
-                    WebDriverWait(driver, 8).until(
+                    WebDriverWait(
+                        driver, 20,
+                        ignored_exceptions=(StaleElementReferenceException,),
+                    ).until(
                         lambda d: any(
+                            element.is_displayed()
+                            for element in d.find_elements(
+                                By.CSS_SELECTOR,
+                                "sds-select[formcontrolname='typeDonnees'] "
+                                ".sds-select_combobox",
+                            )
+                        ) or any(
                             span.is_displayed() and span.text.strip() == "Heures"
                             for span in d.find_elements(By.XPATH, "//span[contains(text(), 'Heures')]")
                         )
                     )
-                    logger.info("⏳ Contenu iframe chargé")
+                    logger.info("✅ Contenu iframe chargé")
                 except TimeoutException:
-                    time.sleep(5)  # Fallback
-                    logger.info("⏳ Attente chargement contenu iframe...")
+                    logger.error("❌ Contrôles des mesures indisponibles")
+                    return False
 
                 return True
 
@@ -409,6 +442,32 @@ def switch_to_iframe(driver: webdriver.Chrome) -> bool:
 def select_heures_mode(driver: webdriver.Chrome) -> bool:
     """Sélectionne le mode 'Heures'"""
     try:
+        selectors = driver.find_elements(
+            By.CSS_SELECTOR,
+            "sds-select[formcontrolname='typeDonnees'] "
+            ".sds-select_combobox",
+        )
+        if selectors:
+            driver.execute_script("arguments[0].click();", selectors[0])
+            option = WebDriverWait(driver, 10).until(
+                EC.element_to_be_clickable((
+                    By.CSS_SELECTOR,
+                    "sds-option[data-value='courbeDeCharge']",
+                ))
+            )
+            driver.execute_script("arguments[0].click();", option)
+            # The single hourly tab is selected automatically and may be hidden.
+            WebDriverWait(driver, 10).until(
+                EC.presence_of_element_located((
+                    By.XPATH,
+                    "//sds-tab-label[@aria-selected='true']"
+                    "[normalize-space(.)='Heure' or "
+                    "normalize-space(.)='Heures']",
+                ))
+            )
+            logger.info("✅ Courbe de charge sélectionnée (mode Heure)")
+            return True
+
         # Chercher le span contenant "Heures"
         spans = driver.find_elements(By.XPATH, "//span[contains(text(), 'Heures')]")
 
@@ -430,7 +489,7 @@ def select_heures_mode(driver: webdriver.Chrome) -> bool:
         logger.warning("⚠️ Bouton 'Heures' non trouvé")
         return False
 
-    except Exception as e:
+    except WebDriverException as e:
         logger.error(f"❌ Erreur sélection mode Heures: {e}")
         return False
 
@@ -575,6 +634,22 @@ def select_date_range(driver: webdriver.Chrome, start_date: datetime, end_date: 
         if not _select_single_date_on_calendar(driver, end_date, "date fin"):
             return False
 
+        if driver.find_elements(
+            By.CSS_SELECTOR, "sds-select[formcontrolname='typeDonnees']"
+        ):
+            expected_start = start_date.strftime("%d/%m/%Y")
+            expected_end = end_date.strftime("%d/%m/%Y")
+            WebDriverWait(driver, 10).until(
+                lambda d: any(
+                    expected_start in widget.text
+                    and expected_end in widget.text
+                    for widget in d.find_elements(
+                        By.CSS_SELECTOR,
+                        "lnc-input-date-range[formcontrolname='periode']",
+                    )
+                )
+            )
+
         logger.info("✅ Période sélectionnée avec succès")
         return True
 
@@ -583,50 +658,72 @@ def select_date_range(driver: webdriver.Chrome, start_date: datetime, end_date: 
         return False
 
 
-def visualize_and_download(driver: webdriver.Chrome) -> bool:
-    """Clique sur Visualiser puis Télécharger"""
+def visualize_and_download(
+    driver: webdriver.Chrome, download_dir: Optional[Path] = None
+) -> bool:
+    """Affiche les mesures et attend un fichier téléchargé non vide."""
     try:
-        # Cliquer sur Visualiser
-        visualiser_btn = None
-        buttons = driver.find_elements(By.TAG_NAME, "button")
-
-        for btn in buttons:
-            if btn.is_displayed() and "visualiser" in btn.text.lower():
-                visualiser_btn = btn
-                break
-
-        if not visualiser_btn:
-            logger.error("❌ Bouton 'Visualiser' non trouvé")
-            return False
-
-        driver.execute_script("arguments[0].click();", visualiser_btn)
-        logger.info("✅ Visualisation lancée")
-
-        # Attendre que le bouton Télécharger soit cliquable (données chargées)
-        try:
-            WebDriverWait(driver, 10).until(
-                lambda d: any(
-                    btn.is_displayed() and "télécharger" in btn.text.lower() and btn.is_enabled()
-                    for btn in d.find_elements(By.TAG_NAME, "button")
-                )
+        directory = download_dir or Path.cwd() / "downloads"
+        previous_files = {
+            path: path.stat().st_mtime_ns
+            for path in directory.iterdir() if path.is_file()
+        }
+        if driver.find_elements(
+            By.CSS_SELECTOR, "sds-select[formcontrolname='typeDonnees']"
+        ):
+            logger.info("✅ Actualisation automatique des mesures")
+        else:
+            visualiser_btn = next(
+                (
+                    btn for btn in driver.find_elements(By.TAG_NAME, "button")
+                    if btn.is_displayed()
+                    and "visualiser" in btn.text.lower()
+                ),
+                None,
             )
-        except TimeoutException:
-            time.sleep(8)  # Fallback
+            if visualiser_btn is None:
+                logger.error("❌ Bouton 'Visualiser' non trouvé")
+                return False
+            driver.execute_script("arguments[0].click();", visualiser_btn)
+            logger.info("✅ Visualisation lancée")
 
-        # Cliquer sur Télécharger
-        buttons = driver.find_elements(By.TAG_NAME, "button")
+        download_button = WebDriverWait(
+            driver, 30,
+            ignored_exceptions=(StaleElementReferenceException,),
+        ).until(
+            lambda d: next(
+                (
+                    btn for btn in d.find_elements(By.TAG_NAME, "button")
+                    if btn.is_displayed() and btn.is_enabled()
+                    and "télécharger" in btn.text.lower()
+                ),
+                None,
+            )
+        )
+        driver.execute_script("arguments[0].click();", download_button)
+        logger.info("✅ Téléchargement lancé")
 
-        for btn in buttons:
-            if btn.is_displayed() and "télécharger" in btn.text.lower() and btn.is_enabled():
-                driver.execute_script("arguments[0].click();", btn)
-                logger.info("✅ Téléchargement lancé")
-                time.sleep(3)  # Pause pour le téléchargement
-                return True
+        def download_completed(_driver: webdriver.Chrome) -> bool:
+            """Vérifie un fichier final nouveau ou remplacé dans le dossier."""
+            return any(
+                path.is_file()
+                and path.suffix.lower() not in {".crdownload", ".tmp", ".part"}
+                and path.stat().st_size > 0
+                and previous_files.get(path) != path.stat().st_mtime_ns
+                for path in directory.iterdir()
+            )
 
-        logger.warning("⚠️ Bouton 'Télécharger' non trouvé ou désactivé")
+        WebDriverWait(driver, 60).until(download_completed)
+        logger.info("✅ Fichier téléchargé et non vide")
+        return True
+
+    except TimeoutException:
+        logger.error(
+            "❌ Délai dépassé : bouton indisponible ou aucun fichier "
+            "téléchargé ; vérifiez la disponibilité des mesures"
+        )
         return False
-
-    except Exception as e:
+    except (WebDriverException, OSError) as e:
         logger.error(f"❌ Erreur visualisation/téléchargement: {e}")
         return False
 

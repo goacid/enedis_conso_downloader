@@ -4,7 +4,12 @@ Tests des interactions Selenium
 
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from typing import Callable, Optional
+from unittest.mock import MagicMock, call, patch
+
+import pytest
+from selenium.common.exceptions import TimeoutException
+from selenium.webdriver.common.by import By
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
@@ -239,6 +244,25 @@ class TestSwitchToIframe:
         # Vérifications
         assert result is False
 
+    @patch("conso_downloader.time.sleep")
+    @patch("conso_downloader.WebDriverWait")
+    def test_unready_frame_fails(
+        self, mock_wait_class: MagicMock, mock_sleep: MagicMock
+    ) -> None:
+        """Reject a loaded iframe whose measurement controls never appear."""
+        from conso_downloader import switch_to_iframe
+
+        driver = MagicMock()
+        frame = MagicMock()
+        frame.get_attribute.return_value = "https://example.com/mes-mesures"
+        driver.find_elements.return_value = [frame]
+        mock_wait_class.return_value.until.side_effect = [
+            True, True, TimeoutException(),
+        ]
+
+        assert switch_to_iframe(driver) is False
+        mock_sleep.assert_not_called()
+
 
 class TestSelectHeuresMode:
     """Tests pour la fonction select_heures_mode"""
@@ -257,7 +281,9 @@ class TestSelectHeuresMode:
         mock_label = MagicMock()
         mock_span.find_element.return_value = mock_label
 
-        mock_driver.find_elements.return_value = [mock_span]
+        mock_driver.find_elements.side_effect = (
+            lambda by, selector: [mock_span] if by == By.XPATH else []
+        )
 
         mock_wait = MagicMock()
         mock_wait_class.return_value = mock_wait
@@ -282,3 +308,123 @@ class TestSelectHeuresMode:
 
         # Vérifications
         assert result is False
+
+    @patch("conso_downloader.WebDriverWait")
+    def test_select_load_curve(self, mock_wait_class: MagicMock) -> None:
+        """Select load-curve data before accepting the singular hourly tab."""
+        from conso_downloader import select_heures_mode
+
+        driver = MagicMock()
+        selector = MagicMock()
+        option = MagicMock()
+        hourly_tab = MagicMock()
+        driver.find_elements.return_value = [selector]
+        driver.find_element.side_effect = [option, hourly_tab]
+        option.is_displayed.return_value = True
+        option.is_enabled.return_value = True
+        mock_wait_class.return_value.until.side_effect = (
+            lambda condition: condition(driver)
+        )
+
+        assert select_heures_mode(driver) is True
+        assert driver.execute_script.call_args_list == [
+            call("arguments[0].click();", selector),
+            call("arguments[0].click();", option),
+        ]
+        assert driver.find_element.call_args_list[0].args == (
+            By.CSS_SELECTOR, "sds-option[data-value='courbeDeCharge']",
+        )
+
+    @patch("conso_downloader.WebDriverWait")
+    def test_load_curve_unavailable(
+        self, mock_wait_class: MagicMock
+    ) -> None:
+        """Do not silently substitute daily energy for unavailable load data."""
+        from conso_downloader import select_heures_mode
+
+        driver = MagicMock()
+        driver.find_elements.return_value = [MagicMock()]
+        mock_wait_class.return_value.until.side_effect = TimeoutException()
+
+        assert select_heures_mode(driver) is False
+
+
+class TestVisualizeAndDownload:
+    """Verify both portal versions and actual download completion."""
+
+    @pytest.mark.parametrize("current_portal", [True, False])
+    @patch("conso_downloader.WebDriverWait")
+    def test_download_completed(
+        self,
+        mock_wait_class: MagicMock,
+        current_portal: bool,
+        tmp_path: Path,
+    ) -> None:
+        """Accept automatic or explicit visualization only with a final file."""
+        from conso_downloader import visualize_and_download
+
+        driver = MagicMock()
+        download_button = MagicMock()
+        download_button.text = "Télécharger le .xlsx"
+        visualize_button = MagicMock()
+        visualize_button.text = "Visualiser"
+        driver.find_elements.side_effect = (
+            lambda by, selector: [MagicMock()] if current_portal
+            and by == By.CSS_SELECTOR else (
+                [visualize_button, download_button] if by == By.TAG_NAME
+                else []
+            )
+        )
+
+        def click_script(script: str, element: MagicMock) -> None:
+            """Finish the export when the download button is clicked."""
+            if element is download_button:
+                (tmp_path / "export.xlsx").write_bytes(b"workbook")
+
+        driver.execute_script.side_effect = click_script
+        mock_wait_class.return_value.until.side_effect = (
+            lambda condition: condition(driver)
+        )
+
+        assert visualize_and_download(driver, tmp_path) is True
+        assert driver.execute_script.call_count == (
+            1 if current_portal else 2
+        )
+
+    @pytest.mark.parametrize(
+        "pending_file", [None, "export.xlsx.crdownload", "export.xlsx"]
+    )
+    @patch("conso_downloader.WebDriverWait")
+    def test_download_not_completed(
+        self,
+        mock_wait_class: MagicMock,
+        pending_file: Optional[str],
+        tmp_path: Path,
+    ) -> None:
+        """Reject old exports, temporary downloads and empty final files."""
+        from conso_downloader import visualize_and_download
+
+        (tmp_path / "previous.xlsx").write_bytes(b"previous workbook")
+        driver = MagicMock()
+        button = MagicMock()
+        button.text = "Télécharger le .xlsx"
+        driver.find_elements.side_effect = (
+            lambda by, selector: [button]
+        )
+
+        def click_script(script: str, element: MagicMock) -> None:
+            """Simulate a pending or failed export without a complete file."""
+            if pending_file:
+                (tmp_path / pending_file).touch()
+
+        def until(condition: Callable[[MagicMock], object]) -> object:
+            """Evaluate completion once, failing rather than waiting a minute."""
+            result = condition(driver)
+            if not result:
+                raise TimeoutException()
+            return result
+
+        driver.execute_script.side_effect = click_script
+        mock_wait_class.return_value.until.side_effect = until
+
+        assert visualize_and_download(driver, tmp_path) is False
