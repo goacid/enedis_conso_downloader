@@ -1,668 +1,438 @@
+# Enedis Conso Downloader
 
+Télécharge automatiquement les données de votre compteur depuis votre espace
+client Enedis, à l'aide de Selenium et Chromium/Chrome.
 
-**Version** : 1.0.0  
-**Auteur** : GitHub Copilot (et oui, sous ma supervision uniquement)  
+Le script sélectionne **Courbe de charge (kW)**, choisit la période et récupère
+les **fichiers XLSX fournis par le portail**. Cette courbe représente une
+puissance moyenne par demi-heure : ce n'est pas directement un total d'énergie
+en kWh. Le script ne transforme pas les données exportées.
 
-# 📊 Téléchargeur Automatique de Données de Consommation
+**Par défaut : les 7 derniers jours jusqu'à hier, puis arrêt.**
+Une période plus longue est découpée en sous-périodes de 7 jours maximum,
+avec un téléchargement par sous-période réussie. Une seule session de navigateur
+est utilisée pour l'ensemble du passage.
 
-Un script Python pour automatiser le téléchargement de vos données de consommation électrique depuis le portail Enedis.
+Ce projet n'est pas une API officielle Enedis. Il nécessite un compte ayant
+accès au compteur et aux données souhaitées ; les changements du portail,
+les captchas et les indisponibilités du service peuvent interrompre le parcours.
 
-## 🌟 Fonctionnalités
+## Sommaire
 
-- ✅ **Téléchargement automatique** des données de consommation au pas 30 minutes
-- ✅ **Multi-périodes** : découpage automatique en périodes de 7 jours maximum
-- ✅ **Sécurité renforcée (13 mesures)** : 
-  - 3 méthodes configuration (env vars → .env → config.py)
-  - Masquage identifiants dans logs (email: `en***@domain.com`, password: `************`)
-  - User-Agent aléatoire (5 profils, rotation par session)
-  - Validation HTTPS obligatoire (refuse HTTP)
-  - Permissions fichiers 600 (logs, config protégés)
-  - Rotation automatique logs (10 MB max, 3 backups)
-- ✅ **Performance optimisée** :
-  - **Détection captcha temps réel** 
-  - **WebDriverWait intelligent** 
-  - **Fallbacks time.sleep** 
-  - **Session unique** 
-- ✅ **Mode headless** : exécution invisible en arrière-plan
-- ✅ **Mode boucle** : téléchargement récurrent à intervalle configurable
-- ✅ **Gestion complète authentifications** : 3 popups cookies, FriendlyCaptcha (détection temps réel), OAuth2
-- ✅ **Logs détaillés** : suivi complet avec rotation automatique et masquage données sensibles
-- ✅ **Fermeture propre** : pas d'erreurs résiduelles
+- [Démarrage rapide avec Docker](#démarrage-rapide-avec-docker)
+- [Récupérer une période ou une année](#récupérer-une-période-ou-une-année)
+- [Exécution récurrente](#exécution-récurrente)
+- [Installation et lancement sans Docker](#installation-et-lancement-sans-docker)
+- [Configuration : Docker et Python ne fonctionnent pas pareil](#configuration--docker-et-python-ne-fonctionnent-pas-pareil)
+- [Fichiers produits et logs](#fichiers-produits-et-logs)
+- [Dépannage](#dépannage)
+- [Sécurité et limites](#sécurité-et-limites)
+- [Développement et tests](#développement-et-tests)
 
-## 📋 Prérequis
+**Toutes les commandes de ce README sont à lancer depuis la racine du dépôt.**
+La [documentation Docker détaillée](dockers/README.md) utilise, elle, le dossier
+`dockers/` comme répertoire de travail.
 
-### Système
-- Python 3.9 ou supérieur
-- Google Chrome ou Chromium
-- ChromeDriver (compatible avec votre version de Chrome)
+## Démarrage rapide avec Docker
 
+Prérequis : **Docker**, le plugin **Docker Compose**, une connexion Internet
+et vos identifiants Enedis. Python, Chromium et ChromeDriver sont inclus dans
+l'image ; il n'est pas nécessaire de les installer sur l'hôte.
 
+Si vous n'avez pas encore le dépôt :
 
-## 🚀 Installation
+```bash
+git clone https://github.com/goacid/enedis_conso_downloader.git
+cd enedis_conso_downloader
+```
 
-### Avec Docker (sans installation locale de Python ou Chrome)
-
-Depuis la racine du dépôt :
+### 1. Renseigner les identifiants
 
 ```bash
 cp dockers/.env.example dockers/.env
 chmod 600 dockers/.env
-# Renseigner ACCOUNT_EMAIL et ACCOUNT_PASSWORD dans dockers/.env.
+mkdir -p dockers/.data/downloads
+chmod 700 dockers/.data dockers/.data/downloads
+```
+
+Éditez `dockers/.env` avec votre éditeur. Les deux valeurs obligatoires sont :
+
+```dotenv
+ACCOUNT_EMAIL=votre.email@example.com
+ACCOUNT_PASSWORD='votre_mot_de_passe'
+```
+
+Remplacez ces exemples. Les guillemets simples évitent notamment
+l'interpolation des `$` dans les mots de passe par Compose.
+Laissez les dates et les paramètres de récupération à leur valeur par défaut
+pour le premier essai.
+Ne publiez jamais ce fichier : il est ignoré par Git et exclu du build Docker.
+
+Pour les permissions du dossier monté, modifiez aussi `CONTAINER_UID` et
+`CONTAINER_GID` **dans `dockers/.env`**, pas dans le modèle
+[dockers/.env.example](dockers/.env.example).
+Pour identifier le mode Docker :
+
+```bash
+docker info --format '{{json .SecurityOptions}}'
+```
+
+La présence de `rootless` indique le mode rootless. Dans ce cas, remplacez les
+deux lignes dans `dockers/.env` par :
+
+```dotenv
+CONTAINER_UID=0
+CONTAINER_GID=0
+```
+
+Avec Docker rootless, l'UID 0 du conteneur correspond à votre utilisateur hôte,
+**pas au root de votre machine**. L'UID 1000 du conteneur est mappé vers un autre
+utilisateur, qui ne peut pas écrire dans votre dossier `.data` privé.
+
+Avec Docker standard, utilisez plutôt vos UID/GID (`id -u`, `id -g`).
+**Ne choisissez pas `0:0` avec Docker standard.**
+
+### 2. Construire et lancer
+
+```bash
 docker compose --project-directory dockers up --build
 ```
 
-Par défaut : récupération headless des 7 derniers jours jusqu'à hier, puis
-arrêt. Les XLSX et les logs sont conservés dans un volume Docker.
-Pour copier les téléchargements sur l'hôte :
+Si le conteneur existe déjà, appliquez les changements de `dockers/.env` avec :
 
 ```bash
-docker compose --project-directory dockers cp downloader:/data/downloads ./xls
+docker compose --project-directory dockers up --build --force-recreate
 ```
 
-Les dates, le mode boucle, les variables d'environnement et le montage d'un
-dossier local sont détaillés dans la [documentation Docker](dockers/README.md).
-Celle-ci utilise des commandes lancées depuis `dockers/` ; le chemin
-`dockerfile` de Compose est relatif au contexte de build, pas au terminal.
+Le conteneur démarre automatiquement en **mode headless**, télécharge les
+7 derniers jours jusqu'à hier, affiche son bilan, puis s'arrête.
+Un conteneur arrêté après une récupération ponctuelle est donc normal.
 
-### 1. Installation automatique (Debian/Ubuntu)
+Pour qu'une commande automatisée récupère le code de sortie du téléchargement :
+
+```bash
+docker compose --project-directory dockers up --build \
+  --abort-on-container-exit --exit-code-from downloader
+```
+
+Le script retourne `0` si toutes les sous-périodes ont réussi, `1` en cas
+d'échec, y compris partiel. Une configuration invalide échoue également.
+
+### 3. Retrouver les XLSX sur l'hôte
+
+Les résultats sont directement dans **`dockers/.data/downloads/`**.
+Compose monte `dockers/.data/` sur `/data` dans le conteneur :
+aucune copie avec `docker compose cp` n'est nécessaire.
+Les logs sont dans `dockers/.data/downloader.log`.
+Le dossier `.data/` est ignoré par Git.
+
+### 4. Arrêter et conserver les données
+
+```bash
+docker compose --project-directory dockers down
+```
+
+Les fichiers dans `dockers/.data/` restent sur l'hôte après l'arrêt ou la
+suppression du conteneur. Le dossier doit être créé avant le lancement :
+Compose ne le crée pas automatiquement.
+
+Si vous utilisiez l'ancien volume nommé `consumption`, récupérez ses fichiers
+avant de recréer le conteneur avec cette configuration. Le changement de montage
+ne migre pas automatiquement les anciens téléchargements. Voir
+[la documentation du stockage](dockers/README.md#volume-et-récupération-des-xlsx).
+
+## Récupérer une période ou une année
+
+Les dates utilisent le format **`JJ/MM/AAAA`**. Elles doivent être valides,
+ordonnées et non futures ; privilégiez une date de fin au plus tard hier,
+selon la disponibilité des données Enedis. L'écart entre début et fin est
+limité à 365 jours.
+
+### Avec Docker
+
+Ponctuellement, sans modifier le fichier de configuration :
+
+```bash
+START_DATE=01/01/2025 END_DATE=31/01/2025 \
+  docker compose --project-directory dockers up --build
+```
+
+Une année complète :
+
+```bash
+START_DATE=01/01/2025 END_DATE=31/12/2025 \
+  docker compose --project-directory dockers up --build
+```
+
+Vous pouvez aussi renseigner `START_DATE` et `END_DATE` dans `dockers/.env`.
+Les variables exportées dans le shell prennent priorité sur ce fichier.
+Après modification des paramètres, utilisez `up --force-recreate` si nécessaire.
+
+### Sans Docker
+
+Après l'installation et la configuration décrites plus bas :
+
+```bash
+python conso_downloader.py --headless \
+  --start-date 01/01/2025 --end-date 31/12/2025
+```
+
+Une année de 365 jours correspond à **53 sous-périodes**, donc jusqu'à
+53 exports. Les fichiers ne sont ni fusionnés ni dédupliqués par le script.
+Une nouvelle exécution peut produire des fichiers supplémentaires.
+
+## Exécution récurrente
+
+Le mode boucle refait une récupération complète, puis attend l'intervalle
+indiqué **en minutes** avant le passage suivant. Ce n'est pas un horaire fixe :
+la durée du téléchargement s'ajoute au délai.
+
+Docker, en arrière-plan, toutes les 60 minutes :
+
+```bash
+LOOP=true INTERVAL=60 \
+  docker compose --project-directory dockers up --build -d
+
+docker compose --project-directory dockers logs -f downloader
+```
+
+Arrêt :
+
+```bash
+docker compose --project-directory dockers stop
+```
+
+Sans Docker :
+
+```bash
+python conso_downloader.py --headless --loop --interval 60
+```
+
+**Laissez les dates vides pour une fenêtre glissante.** Des dates explicites
+seront retéléchargées à chaque passage. Le mode boucle n'effectue pas de reprise
+incrémentale et continue après un échec ; surveillez les bilans dans les logs.
+Choisissez toujours un intervalle strictement positif et évitez des connexions
+inutilement fréquentes au portail.
+
+## Installation et lancement sans Docker
+
+Prérequis :
+
+- Python 3.9 ou supérieur avec `venv` ; Python 3.12 est celui utilisé par l'image.
+- Google Chrome ou Chromium.
+- ChromeDriver compatible avec la version du navigateur, accessible dans le
+  `PATH`.
+- Un environnement graphique pour le mode visible ; sinon utilisez `--headless`.
+
+### Installation automatique
 
 ```bash
 ./install.sh
+source .venv/bin/activate
 ```
 
-### 2. Installation manuelle
+L'installateur crée ou réutilise `.venv`, installe
+[requirements.txt](requirements.txt), crée `config.py` depuis
+[config_example.py](config_example.py) s'il est absent et prépare `downloads/`.
+Il conserve une configuration existante.
+
+Sur Debian/Ubuntu, il tente d'installer `chromium-chromedriver` s'il est absent
+du `PATH` et peut demander les droits `sudo`. Il ne garantit pas l'installation
+du navigateur sur tous les systèmes : vérifiez votre installation de Chrome
+ou Chromium.
+
+### Installation manuelle
 
 ```bash
-# Créer l'environnement virtuel
 python3 -m venv .venv
 source .venv/bin/activate
-
-# Installer les dépendances
-pip install -r requirements.txt
-```
-
-### 3. Configuration des identifiants
-
-Le script supporte 3 méthodes de configuration (par ordre de priorité) :
-
-#### Option A : Variables d'environnement (RECOMMANDÉ) 🔒
-
-```bash
-# Linux/macOS
-export ACCOUNT_EMAIL="votre.email@exemple.com"
-export ACCOUNT_PASSWORD="votre_mot_de_passe"
-
-# Windows PowerShell
-$env:ACCOUNT_EMAIL="votre.email@exemple.com"
-$env:ACCOUNT_PASSWORD="votre_mot_de_passe"
-```
-
-#### Option B : Fichier .env
-
-```bash
-# 1. Copier le template
-cp .env.example .env
-
-# 2. Éditer .env avec vos identifiants
-nano .env
-
-# Contenu du .env :
-ACCOUNT_EMAIL=votre.email@exemple.com
-ACCOUNT_PASSWORD=votre_mot_de_passe
-BASE_URL=https://mon-compte-particulier.enedis.fr/
-
-# 3. Charger les variables (optionnel)
-export $(cat .env | xargs)
-```
-
-#### Option C : Fichier config.py (Fallback)
-
-```python
-# config.py
-EMAIL = "votre.email@exemple.com"
-PASSWORD = "votre_mot_de_passe"
-BASE_URL = "https://mon-compte-particulier.enedis.fr/"
-LOG_FILE = "./downloader.log"
-```
-
-⚠️ **IMPORTANT** : 
-- Ajouter `config.py` et `.env` dans `.gitignore`
-- Ne JAMAIS committer vos identifiants
-- Utiliser des permissions restrictives : `chmod 600 config.py .env`
-
-La connexion n'accepte que les origines HTTPS `mon-compte-particulier.enedis.fr`
-et `mon-compte.enedis.fr`, sur le port 443, sans identifiants dans l'URL.
-Ces origines sont vérifiées avant la saisie de l'email et du mot de passe :
-une redirection vers un autre site est refusée.
-Le processus utilise un umask `077`, protège les logs (y compris les rotations)
-et les exports en `600`, et le dossier de téléchargement en `700`.
-Le sandbox Chromium est activé par défaut. Sa désactivation exige
-`CHROME_NO_SANDBOX=true` et déclenche un avertissement ; Docker utilise
-explicitement cette exception pour les hôtes qui bloquent les espaces de noms.
-
-### 4. Vérification de la sécurité
-
-```bash
-# Vérifier la configuration de sécurité
-python check_security.py
-
-# Vérifier les permissions
-ls -la config.py .env downloader.log
-# Doit afficher : -rw------- (600)
-```
-
-## 💻 Utilisation
-
-### Commandes de base
-
-```bash
-# Afficher l'aide
-python conso_downloader.py --help
-
-# Télécharger les 7 derniers jours (par défaut)
-python conso_downloader.py
-
-# Télécharger une période spécifique
-python conso_downloader.py --start-date 01/10/2025 --end-date 07/10/2025
-
-# Mode headless (sans interface graphique)
-python conso_downloader.py --headless
-
-# Télécharger un mois complet (découpé automatiquement en périodes de 7 jours)
-python conso_downloader.py --start-date 01/09/2025 --end-date 30/09/2025
-```
-
-### Mode boucle (exécution récurrente)
-
-```bash
-# Exécution toutes les 30 minutes (par défaut)
-python conso_downloader.py --loop
-
-# Exécution toutes les heures
-python conso_downloader.py --loop --interval 60
-
-# Exécution toutes les 6 heures en mode headless
-python conso_downloader.py --loop --interval 360 --headless
-```
-
-### Options disponibles
-
-| Option | Description | Exemple |
-|--------|-------------|---------|
-| `--start-date` | Date de début (format DD/MM/YYYY) | `--start-date 01/10/2025` |
-| `--end-date` | Date de fin (format DD/MM/YYYY) | `--end-date 30/10/2025` |
-| `--loop` | Mode boucle (exécution récurrente) | `--loop` |
-| `--interval` | Intervalle en minutes (défaut: 30) | `--interval 60` |
-| `--headless` | Mode sans interface (invisible) | `--headless` |
-
-
-
-### Vérifier votre configuration
-
-Le portail récent demande de sélectionner **Courbe de charge (kW)** avant
-d'afficher le mode **Heure**. Le script effectue cette sélection automatiquement
-et reste compatible avec l'ancien bouton **Heures**.
-Le nouveau portail actualise les mesures sans bouton **Visualiser** et exporte
-un fichier **XLSX**. Une période n'est déclarée téléchargée qu'après la présence
-d'un fichier nouveau ou remplacé, non vide et sans extension temporaire, dans
-`downloads/` (délai maximal : 60 secondes après le clic).
-Les téléchargements multiples sont autorisés pour le domaine de l'iframe Enedis
-dans le profil Chrome temporaire créé par Selenium, afin de ne pas interrompre
-les exports multi-périodes par une demande d'autorisation du navigateur.
-Le script réserve aussi une hauteur minimale à l'iframe des mesures pour éviter
-qu'un redimensionnement à zéro rende ses contrôles invisibles.
-
-```bash
-# Lancer la vérification de sécurité
-python check_security.py
-
-# Vérifier les permissions des fichiers sensibles
-ls -la config.py .env downloader.log
-# Résultat attendu : -rw------- (600)
-
-# Tester la rotation des logs
-python conso_downloader.py --start-date 14/09/2025 --end-date 14/09/2025
-ls -lh downloader.log*
-# Vérifie que downloader.log < 10MB
-```
-
-Le script vérifie :
-- Variables d'environnement (ACCOUNT_EMAIL, ACCOUNT_PASSWORD)
-- URL HTTPS uniquement
-- Permissions fichiers (600 pour logs et config)
-- Permissions des fichiers
-- Présence de .gitignore
-- Configuration correcte
-
-### Permissions recommandées
-
-```bash
-# Fichiers de configuration et logs (600 = lecture/écriture propriétaire uniquement)
-chmod 600 config.py
-chmod 600 .env
-chmod 600 downloader.log
-
-# Répertoires
-chmod 700 downloads/
-```
-
-## 📊 Fonctionnement détaillé
-
-### Workflow d'exécution
-
-1. **Initialisation**
-   - Chargement des identifiants (priorité: env vars → .env → config.py)
-   - Validation HTTPS de l'URL (refuse HTTP, quitte avec erreur)
-   - Validation des dates (pas de futures, max 365 jours)
-   - Découpage en périodes de 7 jours max
-   - Configuration rotation logs (10 MB max, 3 backups)
-   - Application permissions 600 sur downloader.log
-
-2. **Navigation web** (une seule session pour toutes les périodes)
-   - Ouverture du navigateur Chrome avec User-Agent aléatoire
-   - Acceptation des cookies (3 popups TrustCommander)
-   - Authentification en 2 étapes :
-     - **Étape 1** : Email + **FriendlyCaptcha détecté en temps réel**
-       - Surveillance `is_enabled()` au lieu de timeout fixe
-       - Log du temps exact de résolution (ex: "✅ Captcha résolu en 13.9s")
-     - **Étape 2** : Mot de passe + OAuth2
-   - Navigation vers page de consommation
-   - Basculement dans l'iframe avec WebDriverWait
-
-3. **Téléchargement** (pour chaque période)
-   - Sélection mode "Heures" (WebDriverWait)
-   - Ouverture calendrier Angular
-   - Sélection dates (année → mois → jour) avec attentes conditionnelles
-   - Clic "Visualiser" + attente activation bouton
-   - Clic "Télécharger" + attente fin téléchargement
-   - Pause 3s avant période suivante
-
-4. **Finalisation**
-   - Résumé des téléchargements (succès/erreurs)
-   - Fermeture propre du navigateur
-   - Logs finaux avec statistiques
-
-### Découpage automatique des périodes
-
-Le portail limite les téléchargements à **7 jours maximum** par requête. Le script découpe automatiquement :
-
-```python
-# Exemple : 01/09/2025 → 30/09/2025 (30 jours)
-# Découpage automatique en :
-Période 1 : 01/09 → 07/09 (7 jours)
-Période 2 : 08/09 → 14/09 (7 jours)
-Période 3 : 15/09 → 21/09 (7 jours)
-Période 4 : 22/09 → 28/09 (7 jours)
-Période 5 : 29/09 → 30/09 (2 jours)
-
-```
-
-### Optimisations de performance
-
-#### Captcha temps réel
-Au lieu d'attendre un timeout fixe le script surveille l'état du captcha :
-```python
-WebDriverWait(driver, 30).until(
-    lambda d: d.find_element(By.ID, "idToken3_0").is_enabled()
-)
-```
-
-#### WebDriverWait avec fallbacks
-Stratégie hybride pour performance ET stabilité :
-```python
-try:
-    # Tentative avec WebDriverWait (rapide)
-    WebDriverWait(driver, 10).until(condition)
-except:
-    # Fallback sur time.sleep si échec (stabilité)
-    time.sleep(5)
-```
-
-
-## 🐛 Dépannage
-
-### Erreur : "Identifiants non configurés"
-
-```
-❌ ERREUR: Identifiants non configurés!
-```
-
-**Solution** : Définissez les variables d'environnement ou créez `config.py`
-
-```bash
-# Option 1 : Variables d'environnement (RECOMMANDÉ)
-export ACCOUNT_EMAIL="votre@email.com"
-export ACCOUNT_PASSWORD="votre_mot_de_passe"
-
-# Option 2 : Fichier .env
-echo 'ACCOUNT_EMAIL=votre@email.com' > .env
-echo 'ACCOUNT_PASSWORD=votre_mot_de_passe' >> .env
-chmod 600 .env
-
-# Option 3 : Fichier config.py
-cat > config.py << EOF
-EMAIL = "votre@email.com"
-PASSWORD = "votre_mot_de_passe"
-BASE_URL = "https://mon-compte-particulier.enedis.fr/"
-EOF
+python -m pip install -r requirements.txt
+cp config_example.py config.py
 chmod 600 config.py
 ```
 
-### Erreur : "URL refusée"
+La copie du modèle est à faire uniquement si vous n'avez pas déjà `config.py`.
+Installez aussi le navigateur et son driver via les outils de votre système.
 
-```
-❌ ERREUR: URL refusée : utilisez un portail de compte Enedis en HTTPS ...
-```
+### Identifiants et premier lancement
 
-**Solution** : Utilisez une des deux origines de compte Enedis autorisées en
-HTTPS, sans port personnalisé ni identifiants dans l'URL.
-
-```bash
-# Dans .env ou config.py
-BASE_URL=https://mon-compte-particulier.enedis.fr/  # ✅ Correct
-BASE_URL=http://mon-compte-particulier.enedis.fr/   # ❌ Refusé
-```
-
-### Erreur : "ChromeDriver not found"
-
-```
-selenium.common.exceptions.WebDriverException: 'chromedriver' executable needs to be in PATH
-```
-
-**Solution** : Installez ChromeDriver
+Éditez `config.py` : renseignez `EMAIL` et `PASSWORD`, initialement vides.
+Vous pouvez à la place fournir les variables d'environnement, prioritaires,
+sans écrire le mot de passe dans l'historique Bash :
 
 ```bash
-# Ubuntu/Debian
-sudo apt install chromium-chromedriver
-
-# macOS
-brew install chromedriver
-
-# Ou téléchargez depuis : https://chromedriver.chromium.org/
-```
-
-### Erreur : "Dates invalides"
-
-```
-❌ Dates invalides: Date de fin (2028-11-20) dans le futur
-```
-
-**Solution** : Utilisez des dates passées, maximum hier
-
-```bash
-# Correct
-python conso_downloader.py --start-date 01/10/2025 --end-date 30/10/2025
-
-# Incorrect (date future)
-python conso_downloader.py --start-date 01/10/2025 --end-date 20/11/2025
-```
-
-### Téléchargement échoue après visualisation
-
-**Causes possibles** :
-- Données non disponibles pour cette période
-- Timeout trop court
-- Problème réseau
-
-**Solution** : Vérifiez les logs dans `downloader.log`
-
-## 🔄 Déploiement en production
-
-### Service systemd (Linux)
-
-Créez `/etc/systemd/system/conso-downloader.service` :
-
-```ini
-[Unit]
-Description=Téléchargeur de Données de Consommation
-After=network.target
-
-[Service]
-Type=simple
-User=votre_utilisateur
-WorkingDirectory=/chemin/vers/scripts
-Environment="ACCOUNT_EMAIL=votre@email.com"
-Environment="ACCOUNT_PASSWORD=votre_mot_de_passe"
-ExecStart=/usr/bin/python3 conso_downloader.py --loop --headless --interval 60
-Restart=on-failure
-RestartSec=300
-
-# Sécurité renforcée
-PrivateTmp=yes
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-ReadWritePaths=/chemin/vers/scripts/downloads
-
-[Install]
-WantedBy=multi-user.target
+read -r -p "Email Enedis : " ACCOUNT_EMAIL
+read -r -s -p "Mot de passe Enedis : " ACCOUNT_PASSWORD
+printf '\n'
+export ACCOUNT_EMAIL ACCOUNT_PASSWORD
 ```
 
 Puis :
 
 ```bash
-sudo systemctl daemon-reload
-sudo systemctl enable conso-downloader
-sudo systemctl start conso-downloader
-
-# Vérifier les logs
-journalctl -u conso-downloader -f
+python conso_downloader.py --headless
 ```
 
-### Cron (alternative simple)
+Pour voir le navigateur lors d'un diagnostic, omettez `--headless`.
+L'aide est disponible avec `python conso_downloader.py --help` ; les
+identifiants doivent être configurés même pour afficher cette aide.
+À chaque nouveau terminal, réactivez `.venv` et configurez les identifiants
+si vous avez choisi les variables d'environnement.
+
+### Options Python
+
+| Option | Comportement |
+| --- | --- |
+| `--start-date JJ/MM/AAAA` | Début ; omis = 6 jours avant la date de fin |
+| `--end-date JJ/MM/AAAA` | Fin ; omise = hier |
+| `--headless` | Navigateur invisible ; sans cette option, mode visible |
+| `--loop` | Répète les récupérations |
+| `--interval N` | Attente en minutes en mode boucle ; défaut `30` |
+
+## Configuration : Docker et Python ne fonctionnent pas pareil
+
+| Paramètre | Docker Compose | Lancement Python direct |
+| --- | --- | --- |
+| Identifiants | `ACCOUNT_EMAIL`, `ACCOUNT_PASSWORD` dans `dockers/.env` ou le shell | Variables d'environnement, puis `EMAIL`/`PASSWORD` de `config.py` si manquants |
+| Dates | `START_DATE`, `END_DATE`, vides par défaut | Options `--start-date` et `--end-date` |
+| Boucle | `LOOP=false` par défaut ; `true`/`1` pour activer | Option `--loop` |
+| Intervalle | `INTERVAL=30` par défaut, entier positif | Option `--interval`, défaut `30` |
+| Fuseau | `TZ=Europe/Paris` par défaut | Fuseau de l'environnement d'exécution |
+| Navigateur | Toujours headless | Visible par défaut |
+| Sandbox | `CHROME_NO_SANDBOX=true`, exception Docker explicite | Activé par défaut ; désactivation explicite avec cette variable |
+| UID/GID du processus | `CONTAINER_UID`/`CONTAINER_GID`, défaut `1000:1000` ; rootless `0:0` | Utilisateur qui lance Python |
+
+**Python ne charge pas automatiquement un fichier `.env`.**
+Le fichier `dockers/.env` est lu par Compose, pas par le script Python.
+De même, définir `START_DATE` ou `LOOP` dans votre shell ne configure pas un
+lancement Python direct : utilisez ses options de ligne de commande.
+
+Plusieurs constantes du modèle `config_example.py` sont historiques et ne
+pilotent pas le script actuel : ne comptez pas sur `HEADLESS_MODE`,
+`DOWNLOAD_DIR`, `LOG_FILE` ou `SELECTORS` pour modifier son comportement.
+Les fichiers sont écrits relativement au répertoire de travail ; gardez
+la racine du dépôt pour l'exécution locale.
+
+## Fichiers produits et logs
+
+| Mode | XLSX | Logs |
+| --- | --- | --- |
+| Local | `downloads/` à la racine du dépôt | `downloader.log` à la racine |
+| Docker | `dockers/.data/downloads/` sur l'hôte | `dockers/.data/downloader.log` sur l'hôte |
+
+Les noms et le contenu des XLSX viennent du portail. Le script ne propose pas
+de choix de compteur en ligne de commande : il utilise le compteur sélectionné
+par le parcours du portail. Vérifiez que les données correspondent au compteur
+et à la période souhaités.
+
+Le script attend jusqu'à **60 secondes après le clic** pour détecter un fichier
+nouveau ou remplacé, non vide et non temporaire. Cela confirme le transfert,
+**pas la complétude des mesures** : un XLSX peut contenir des valeurs absentes.
+Il ne valide pas le contenu métier de chaque classeur.
+
+Les logs indiquent la connexion, la sélection du calendrier, les téléchargements
+et le bilan des sous-périodes. Ils tournent à environ **10 Mo**, avec trois
+archives : `downloader.log.1`, `.2` et `.3`.
 
 ```bash
-# Éditer crontab
-crontab -e
-
-# Ajouter (exécution toutes les heures à la minute 5)
-5 * * * * cd /chemin/vers/scripts && export EMAIL="xxx" APASSWORD="yyy" && python3 conso_downloader.py --headless
-```
-
-## 📈 Exemples d'utilisation avancés
-
-### Script wrapper bash
-
-Créez `run_downloader.sh` :
-
-```bash
-#!/bin/bash
-set -e
-
-# Charger les variables d'environnement
-export $(cat .env | xargs)
-
-# Activer environnement virtuel si présent
-if [ -d ".venv" ]; then
-    source .venv/bin/activate
-fi
-
-# Lancer avec gestion d'erreur
-python3 conso_downloader.py "$@" || {
-    echo "❌ Échec du téléchargement" | mail -s "Erreur Downloader" admin@exemple.com
-    exit 1
-}
-```
-
-## 📝 Logs
-
-Les logs sont enregistrés dans `downloader.log` avec rotation automatique (10 MB max, 3 backups) :
-
-### Format des logs
-
-```
-2025-11-15 16:52:22,730 - INFO - 🚀 Démarrage du téléchargement: 14/09/2025 → 14/10/2025
-2025-11-15 16:52:22,731 - INFO - 📊 Période totale: 31 jours - Découpage en 5 période(s)
-2025-11-15 16:52:25,217 - INFO - ✅ Driver Chrome initialisé (UA: Mozilla/5.0 Chrome/121.0.0.0)
-2025-11-15 16:52:58,140 - INFO - ⏳ Attente résolution captcha...
-2025-11-15 16:53:12,067 - INFO - ✅ Captcha résolu en 13.9s
-2025-11-15 16:53:12,672 - INFO - ✅ Période sélectionnée avec succès
-2025-11-15 16:53:21,017 - INFO - ✅ Téléchargement lancé
-2025-11-15 16:55:29,236 - INFO - 🎉 Téléchargement complet terminé avec succès!
-2025-11-15 16:55:29,237 - INFO - ✅ Succès: 5/5 périodes
-```
-
-### Niveaux de log
-- `INFO` : Progression normale
-- `WARNING` : Avertissements (popup non trouvé, etc.)
-- `ERROR` : Erreurs critiques
-- `DEBUG` : Détails techniques (activable avec `logging.DEBUG`)
-
-### Rotation automatique
-
-Le système de rotation empêche le remplissage du disque :
-- **Taille max** : 10 MB par fichier
-- **Backups** : 3 fichiers conservés (`downloader.log.1`, `.2`, `.3`)
-- **Permissions** : 600 automatique (lecture/écriture propriétaire uniquement)
-
-```bash
-# Voir les fichiers de log
-ls -lh downloader.log*
-
-# Surveiller en temps réel
+# Local
 tail -f downloader.log
+
+# Docker
+docker compose --project-directory dockers logs -f downloader
 ```
 
-### Masquage des données sensibles
+## Dépannage
 
-Les identifiants sont automatiquement masqués dans les logs :
-```
-# Email masqué
-INFO - Email configuré: en***@domain.com
+| Symptôme | Vérification ou action |
+| --- | --- |
+| `ACCOUNT_EMAIL`/`ACCOUNT_PASSWORD` manquant avec Compose | Renseigner `dockers/.env` ; vérifier qu'une variable vide exportée dans le shell ne prend pas priorité |
+| `Identifiants non configurés` avec Python | Renseigner `config.py` ou exporter les deux variables ; un `.env` seul ne suffit pas |
+| Conteneur arrêté après le téléchargement | Normal en mode ponctuel ; consulter le bilan et le code de sortie |
+| Mauvaise période récupérée | Vérifier les dates dans les arguments Python ou dans la configuration Compose, et les variables exportées |
+| Captcha, mot de passe ou connexion en échec | Tester l'accès manuellement sur Enedis ; en local, essayer le mode visible ; ne pas multiplier les tentatives |
+| ChromeDriver incompatible / Chrome ne démarre pas | Vérifier `chromedriver --version` et la version du navigateur ; Docker fournit une paire Debian compatible |
+| `URL refusée` | Garder l'URL Enedis par défaut ; les autres origines, HTTP, identifiants dans l'URL et ports non standard sont refusés |
+| Contrôles de l'iframe, courbe de charge ou calendrier introuvables | Vérifier le portail et les droits d'accès aux données ; l'interface a peut-être changé |
+| Aucun XLSX / délai dépassé | Vérifier les logs, la disponibilité des mesures et l'accès en écriture au dossier ; un clic seul n'est pas un succès |
+| Demande Chrome « télécharger plusieurs fichiers » | Relancer avec la version actuelle du script, qui autorise le domaine de mesures Enedis dans le profil Selenium |
+| `Permission denied` avec le dossier Docker | Vérifier `CONTAINER_UID`/`CONTAINER_GID` et le mode rootless ; voir la documentation du montage local |
+| `Impossible de protéger les logs` | Vérifier le propriétaire et les droits du dossier ; les liens symboliques de logs sont refusés |
 
-# Mot de passe masqué
-INFO - Mot de passe configuré: ************
+Si le navigateur Chromium installé via Snap ne télécharge rien dans un dossier
+temporaire de l'hôte, essayez le dossier `downloads/` du dépôt : le `/tmp` de
+Snap peut être isolé de celui de l'hôte.
 
-# User-Agent aléatoire visible
-INFO - ✅ Driver Chrome initialisé (UA: Mozilla/5.0 Chrome/121.0.0.0)
-```
+Avant d'ouvrir une [issue](https://github.com/goacid/enedis_conso_downloader/issues),
+indiquez le mode d'exécution, la commande sans identifiants, la période, la
+version du navigateur/driver et un extrait pertinent des logs.
+Masquez email, adresse, numéro de compteur et autres données personnelles.
 
-## 🤝 Contribution
+## Sécurité et limites
 
-Les contributions sont les bienvenues ! Pour contribuer :
+- Les identifiants ne sont saisis que sur les origines HTTPS autorisées :
+  `mon-compte-particulier.enedis.fr` et `mon-compte.enedis.fr`, port `443`.
+- L'email est masqué dans les logs. N'y ajoutez pas de mot de passe, cookie
+  ou jeton pour un diagnostic.
+- Sous Unix, les logs et exports sont protégés en `600`, le dossier de
+  téléchargement en `700`, avec un umask `077`. Protégez également
+  `config.py` et `dockers/.env` en `600`.
+- `config.py`, les `.env`, les logs, `downloads/` et `dockers/.data/` sont ignorés par Git.
+  Le contexte Docker filtré n'inclut pas les identifiants ni les téléchargements.
+- Compose utilise un UID/GID configurable, sans port exposé, sans capacités
+  Linux et avec `no-new-privileges`. Avec Docker rootless, l'UID 0 du conteneur
+  correspond à l'utilisateur hôte non privilégié. Les administrateurs du daemon
+  peuvent néanmoins inspecter les variables contenant les identifiants.
+- Le sandbox Chromium reste activé hors Docker. L'image le désactive
+  explicitement pour fonctionner avec les restrictions Docker sur les espaces
+  de noms : c'est un **risque résiduel**, pas une garantie de sécurité.
+  Ne rendez pas le conteneur privilégié pour contourner un problème.
+- Respectez les conditions d'utilisation Enedis et n'automatisez que l'accès
+  aux données auxquelles votre compte a droit.
 
-1. Fork le projet
-2. Créez une branche (`git checkout -b feature/amelioration`)
-3. Committez vos changements (`git commit -am 'Ajout fonctionnalité'`)
-4. Push vers la branche (`git push origin feature/amelioration`)
-5. Ouvrez une Pull Request
-
-## 📄 Licence
-
-Ce projet est distribué sous licence **GNU Affero General Public License v3 (AGPL-3.0)**.
-
-Vous pouvez :
-- Utiliser, modifier, redistribuer le code
-- Fournir le service en ligne, à condition de publier le code source
-- Garantir que toutes les modifications restent libres
-
-Le texte complet de la licence est disponible dans le fichier `LICENSE` et sur :
-https://www.gnu.org/licenses/agpl-3.0.html
-
-## ⚠️ Avertissements
-
-- Ce script est destiné à un **usage personnel** uniquement
-- Respectez les conditions d'utilisation du portail
-- N'abusez pas du système (rate limiting recommandé)
-- Les identifiants sont de votre responsabilité
-- Testez en mode visible avant de déployer en headless
-- Les logs contiennent des informations sensibles masquées, mais restez vigilant
-
-## 🧪 Tests
-
-Le projet dispose d'une suite complète de tests. **Tous les fichiers de tests sont dans le répertoire `testing/`**.
-
-### Démarrage rapide
+Le contrôle local des permissions est disponible :
 
 ```bash
-# Installer les dépendances de test
-cd testing
-pip install -r requirements-dev.txt
-
-# Lancer tous les tests
-./run_tests.sh
-
-# Tests avec couverture
-./run_tests.sh coverage
-
-# Windows
-run_tests.bat
+python check_security.py
 ```
 
-### Commandes principales
+Cet outil ne valide pas le mot de passe auprès d'Enedis et ne constitue pas un
+audit complet. Il signale l'absence de variables d'environnement même si vous
+utilisez une configuration locale ; interprétez alors les vérifications
+individuelles plutôt que le seul bilan global.
+
+## Développement et tests
+
+### Repères dans le dépôt
+
+| Fichier ou dossier | Rôle |
+| --- | --- |
+| [conso_downloader.py](conso_downloader.py) | Authentification, Selenium, calendrier et téléchargements |
+| [config_example.py](config_example.py) | Modèle de configuration locale sans identifiants |
+| [install.sh](install.sh) | Installation et préparation du virtualenv |
+| [check_security.py](check_security.py) | Contrôle des permissions et de la configuration locale |
+| [dockers/](dockers/) | Image, Compose, lanceur par environnement et tests du lanceur |
+| [testing/](testing/) | Tests Python et outils de développement |
+
+Dans le virtualenv actif :
 
 ```bash
-cd testing
+python -m pip install -r testing/requirements-dev.txt
 
-# Via scripts (recommandé)
-./run_tests.sh                  # Tous les tests
-./run_tests.sh coverage         # Avec rapport de couverture
-./run_tests.sh security         # Tests de sécurité uniquement
-./run_tests.sh fast             # Tests en parallèle
-
-# Via pytest direct
-pytest                          # Tous les tests
-pytest tests/test_utils.py      # Un fichier spécifique
-pytest -v --cov=.. --cov-report=html  # Avec couverture détaillée
+ACCOUNT_EMAIL=test@example.com ACCOUNT_PASSWORD=test-only \
+  BASE_URL=https://mon-compte-particulier.enedis.fr/ PYTHONPATH=. \
+  python -m pytest -c pyproject.toml testing/tests dockers/tests -q
 ```
 
-### Documentation complète
+Cette commande inclut les tests du lanceur Docker, mais ne construit pas l'image
+et ne lance pas une récupération réelle. Les interactions Selenium des tests
+sont simulées.
 
-Consultez **[testing/README.md](testing/README.md)** pour :
-- 📖 Documentation détaillée
-- 🚀 Guide de démarrage rapide
-- 📊 Liste des 68 tests disponibles
-- 🤖 Configuration CI/CD
-- 📝 Exemples d'utilisation
+Pour les autres commandes de test, voir [testing/README.md](testing/README.md).
+La [CI existante](.github/workflows/tests.yml) définit une matrice Python
+3.9 à 3.12 sur Ubuntu et macOS ; ne confondez pas ces tests avec une validation
+du portail en production.
 
-### CI/CD GitHub Actions
+## Licence
 
-Les tests sont automatiquement lancés sur chaque push/PR sur :
-- **OS** : Ubuntu, Windows, macOS
-- **Python** : 3.9, 3.10, 3.11, 3.12
-
-Voir `.github/workflows/tests.yml` pour la configuration complète.
-
-### Coverage
-
-[![Tests](https://github.com/goacid/enedis_conso_downloader/workflows/Tests/badge.svg)](https://github.com/goacid/enedis_conso_downloader/actions)
-
-**Couverture actuelle : ~82%** (68 tests)
-
-Pour plus de détails : **[testing/TESTS_QUICKSTART.md](testing/TESTS_QUICKSTART.md)**
-
-## 📊 Performances
-
-### Benchmarks réels 
-
-| Opération | Avant optimisation | Après optimisation | Gain |
-|-----------|-------------------|-------------------|------|
-| **1 période (7 jours)** | 86s | 37-40s | **57%** ⚡ |
-| **5 périodes (31 jours)** | ~215s | ~118s | **45%** ⚡ |
-| **Résolution captcha** | 20s (fixe) | ~14s (adaptatif) | **30%** ⚡ |
-| **Navigation calendrier** | time.sleep | WebDriverWait + fallbacks | Stabilité 100% |
-
-### Stratégies d'optimisation
-
-1. **Détection captcha temps réel** : Surveille `is_enabled()` au lieu de timeout fixe
-2. **WebDriverWait intelligent** : Attentes conditionnelles avec fallbacks time.sleep
-3. **User-Agent rotation** : 5 profils réalistes, choix aléatoire par session
-4. **Session unique** : 1 connexion pour toutes les périodes (évite ré-authentifications)
-
-## 🔗 Liens utiles
-
-- [Documentation Selenium](https://selenium-python.readthedocs.io/)
-- [ChromeDriver Downloads](https://chromedriver.chromium.org/)
-- [Python Type Hints](https://docs.python.org/3/library/typing.html)
-- [Audit de Sécurité](./SECURITY_AUDIT_FINAL.md) (Score: 10/10)
-- [Licence AGPL v3](./LICENSE)
-
-## 📞 Support
-
-Pour toute question ou problème :
-1. Consultez d'abord la section **Dépannage**
-2. Vérifiez les logs dans `downloader.log`
-3. Lancez `python check_security.py` pour vérifier la config
-4. Ouvrez une issue sur le dépôt du projet
-
----
+Projet sous **GNU AGPL v3**. Voir [LICENSE](LICENSE).
