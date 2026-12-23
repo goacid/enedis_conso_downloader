@@ -1,0 +1,7 @@
+**
+!requirements.txt
+!conso_downloader.py
+!dockers/
+!dockers/entrypoint.py
+!dockers/Dockerfile
+!dockers/Dockerfile.dockerignore

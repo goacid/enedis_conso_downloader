@@ -1,0 +1,26 @@
+services:
+  downloader:
+    build:
+      # dockerfile est relatif au contexte (racine du dépôt), pas à compose.yaml.
+      context: ..
+      dockerfile: dockers/Dockerfile
+    image: enedis-conso-downloader:local
+    init: true
+    shm_size: "256mb"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      ACCOUNT_EMAIL: ${ACCOUNT_EMAIL:?Renseignez ACCOUNT_EMAIL}
+      ACCOUNT_PASSWORD: ${ACCOUNT_PASSWORD:?Renseignez ACCOUNT_PASSWORD}
+      START_DATE: ${START_DATE:-}
+      END_DATE: ${END_DATE:-}
+      LOOP: ${LOOP:-false}
+      INTERVAL: ${INTERVAL:-30}
+      TZ: ${TZ:-Europe/Paris}
+    volumes:
+      - consumption:/data
+
+volumes:
+  consumption:

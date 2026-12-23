@@ -40,6 +40,30 @@ Un script Python pour automatiser le téléchargement de vos données de consomm
 
 ## 🚀 Installation
 
+### Avec Docker (sans installation locale de Python ou Chrome)
+
+Depuis la racine du dépôt :
+
+```bash
+cp dockers/.env.example dockers/.env
+chmod 600 dockers/.env
+# Renseigner ACCOUNT_EMAIL et ACCOUNT_PASSWORD dans dockers/.env.
+docker compose --project-directory dockers up --build
+```
+
+Par défaut : récupération headless des 7 derniers jours jusqu'à hier, puis
+arrêt. Les XLSX et les logs sont conservés dans un volume Docker.
+Pour copier les téléchargements sur l'hôte :
+
+```bash
+docker compose --project-directory dockers cp downloader:/data/downloads ./xls
+```
+
+Les dates, le mode boucle, les variables d'environnement et le montage d'un
+dossier local sont détaillés dans la [documentation Docker](dockers/README.md).
+Celle-ci utilise des commandes lancées depuis `dockers/` ; le chemin
+`dockerfile` de Compose est relatif au contexte de build, pas au terminal.
+
 ### 1. Installation automatique (Debian/Ubuntu)
 
 ```bash
@@ -164,6 +188,19 @@ python conso_downloader.py --loop --interval 360 --headless
 
 
 ### Vérifier votre configuration
+
+Le portail récent demande de sélectionner **Courbe de charge (kW)** avant
+d'afficher le mode **Heure**. Le script effectue cette sélection automatiquement
+et reste compatible avec l'ancien bouton **Heures**.
+Le nouveau portail actualise les mesures sans bouton **Visualiser** et exporte
+un fichier **XLSX**. Une période n'est déclarée téléchargée qu'après la présence
+d'un fichier nouveau ou remplacé, non vide et sans extension temporaire, dans
+`downloads/` (délai maximal : 60 secondes après le clic).
+Les téléchargements multiples sont autorisés pour le domaine de l'iframe Enedis
+dans le profil Chrome temporaire créé par Selenium, afin de ne pas interrompre
+les exports multi-périodes par une demande d'autorisation du navigateur.
+Le script réserve aussi une hauteur minimale à l'iframe des mesures pour éviter
+qu'un redimensionnement à zéro rende ses contrôles invisibles.
 
 ```bash
 # Lancer la vérification de sécurité
